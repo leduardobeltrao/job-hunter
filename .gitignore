@@ -1,0 +1,18 @@
+# Ambiente virtual e cache Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Segredos e dados pessoais (NUNCA subir para o GitHub!)
+.env
+data/
+reports/
+output/
+config/portfolio_agentes.txt
+config/profile.json
+config/resume_master.json
+
+# Logs e sistema
+*.log
+.DS_Store
+Thumbs.db
