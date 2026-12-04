@@ -1,0 +1,37 @@
+{
+  "name": "Seu Nome Completo",
+  "linkedin_url": "https://www.linkedin.com/in/seu-perfil/",
+  "github_url": "https://github.com/seu-usuario",
+  "resume_pdf_path": "C:\\caminho\\para\\seu_curriculo.pdf",
+  "portfolio_path": "",
+  "location": {
+    "city": "Rio de Janeiro",
+    "state": "RJ",
+    "country": "Brasil"
+  },
+  "target_roles": {
+    "tier_1_core": ["ai engineer", "engenheiro de ia", "ai agent", "agentes de ia", "engenheiro de processos"],
+    "tier_2_strong": ["analytics engineer", "cientista de dados", "project manager", "melhoria contínua"],
+    "tier_3_adjacent": ["data analyst", "analista de dados", "business intelligence"]
+  },
+  "exclude_title_keywords": ["estágio", "intern", "trainee", "staff ", "principal ", "director", "vp "],
+  "skills": {
+    "core_ai_automation": ["llm", "ai agents", "fastapi", "rag", "evals", "automação"],
+    "chemical_process_env": ["engenharia química", "processos industriais", "lean six sigma", "iso 14001"],
+    "data_bi_cloud": ["python", "sql", "postgresql", "power bi", "aws", "supabase"],
+    "management_business": ["pmo", "planejamento estratégico", "kpi", "liderança"]
+  },
+  "seniority_preferences": {
+    "preferred": ["pleno", "coordenador", "especialista", "associate"],
+    "moderate_senior": ["sênior", "senior", "lead"],
+    "hardcore_swe_penalties": ["senior software engineer"],
+    "deprioritized": ["júnior", "junior"]
+  },
+  "location_preferences": {
+    "remote_bonus": 12,
+    "rj_bonus": 11,
+    "out_of_state_min_content_score": 62,
+    "rj_keywords": ["rio de janeiro", "rj"],
+    "remote_keywords": ["remoto", "remote", "home office", "worldwide", "latam"]
+  }
+}
