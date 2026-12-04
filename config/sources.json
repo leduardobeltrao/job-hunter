@@ -1,0 +1,149 @@
+{
+  "min_score_to_report": 45,
+  "max_jobs_in_report": 45,
+  "max_age_days": 14,
+  "google_jobs": {
+    "enabled": true,
+    "daily_query_budget": 4,
+    "queries": [
+      { "q": "Engenheiro de IA remoto", "location": "Brazil" },
+      { "q": "Engenheiro Químico", "location": "Rio de Janeiro, State of Rio de Janeiro, Brazil" },
+      { "q": "Analytics Engineer remoto", "location": "Brazil" },
+      { "q": "Engenheiro de Processos", "location": "Rio de Janeiro, State of Rio de Janeiro, Brazil" },
+      { "q": "AI Engineer remote Brazil", "location": "Brazil" },
+      { "q": "Analista Ambiental", "location": "Rio de Janeiro, State of Rio de Janeiro, Brazil" }
+    ]
+  },
+  "adzuna": {
+    "enabled": true,
+    "limit_per_query": 20,
+    "queries": [
+      { "what": "Engenheiro de IA", "where": "" },
+      { "what": "Inteligência Artificial Python", "where": "" },
+      { "what": "Engenheiro Químico", "where": "Rio de Janeiro" },
+      { "what": "Engenheiro de Processos", "where": "Rio de Janeiro" },
+      { "what": "Analista Ambiental", "where": "Rio de Janeiro" },
+      { "what": "Melhoria Contínua Six Sigma", "where": "Rio de Janeiro" },
+      { "what": "Analytics Engineer", "where": "" },
+      { "what": "Cientista de Dados", "where": "Rio de Janeiro" }
+    ]
+  },
+  "vagas.com": {
+    "enabled": true,
+    "slugs": [
+      "engenheiro-quimico",
+      "engenharia-quimica",
+      "engenheiro-de-processos",
+      "analista-de-processos",
+      "analista-ambiental",
+      "engenheiro-ambiental",
+      "melhoria-continua",
+      "lean-six-sigma",
+      "excelencia-operacional",
+      "engenheiro-de-qualidade",
+      "inteligencia-artificial",
+      "automacao",
+      "cientista-de-dados",
+      "engenheiro-de-dados",
+      "analista-de-dados",
+      "analytics",
+      "business-intelligence",
+      "gerente-de-projetos",
+      "coordenador-de-operacoes"
+    ]
+  },
+  "smartrecruiters": {
+    "enabled": true,
+    "companies": [
+      "BoschGroup",
+      "Eurofins"
+    ],
+    "limit_per_company": 80
+  },
+  "ashby": {
+    "enabled": true,
+    "boards": [
+      "deel",
+      "langchain",
+      "replit",
+      "ramp",
+      "linear",
+      "elevenlabs",
+      "cohere",
+      "pinecone",
+      "perplexity",
+      "harvey",
+      "posthog",
+      "supabase",
+      "zapier",
+      "notion"
+    ]
+  },
+  "remoteok": {
+    "enabled": true
+  },
+  "remotive": {
+    "enabled": true,
+    "queries": [
+      "AI Engineer",
+      "LLM",
+      "AI Agent",
+      "Analytics Engineer",
+      "Data Science",
+      "AI Product Manager",
+      "Automation Engineer"
+    ]
+  },
+  "himalayas": {
+    "enabled": true,
+    "queries": [
+      "AI Engineer",
+      "LLM",
+      "AI Agents",
+      "Data Analytics",
+      "Automation"
+    ],
+    "limit_per_query": 20
+  },
+  "greenhouse": {
+    "enabled": true,
+    "boards": [
+      "nubank",
+      "brex",
+      "quintoandar",
+      "loft",
+      "stone",
+      "vtex",
+      "gympass",
+      "wellhub",
+      "creditas",
+      "wildlifestudios",
+      "cloudwalk",
+      "buser",
+      "dlocal",
+      "ebanx",
+      "loggi",
+      "dock",
+      "anthropic",
+      "scaleai",
+      "databricks",
+      "airtable",
+      "figma",
+      "stripe"
+    ]
+  },
+  "lever": {
+    "enabled": true,
+    "boards": [
+      "ifood",
+      "meli",
+      "olxbrasil",
+      "hotmart",
+      "rdstation",
+      "involves",
+      "olist",
+      "pipefy",
+      "neon"
+    ]
+  }
+}
