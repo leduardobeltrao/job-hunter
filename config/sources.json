@@ -1,17 +1,122 @@
 {
-  "min_score_to_report": 45,
-  "max_jobs_in_report": 45,
+  "min_score_to_report": 58,
+  "max_jobs_in_report": 100,
   "max_age_days": 14,
+  "linkedin": {
+    "enabled": true,
+    "max_age_days": 7,
+    "pages_per_query": 1,
+    "fetch_descriptions": true,
+    "max_detail_fetches": 45,
+    "request_delay_seconds": 2.0,
+    "queries": [
+      { "keywords": "Product Operations", "location": "Brazil", "remote_only": true },
+      { "keywords": "Analista de Processos", "location": "Brazil", "remote_only": true },
+      { "keywords": "Cientista de Dados", "location": "Brazil", "remote_only": true },
+      { "keywords": "Coordenador de Dados", "location": "Brazil", "remote_only": true },
+      { "keywords": "Engenheiro Químico", "location": "Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "Engenheiro de Processos", "location": "Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "Melhoria Contínua", "location": "Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "Analista Ambiental", "location": "Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "Excelência Operacional", "location": "Rio de Janeiro, Brasil", "remote_only": false }
+    ]
+  },
+  "apify_linkedin": {
+    "enabled": true,
+    "max_age_days": 7,
+    "jobs_per_url": 12,
+    "max_total_jobs": 160,
+    "queries": [
+      { "keywords": "AI Engineer", "location": "Brazil", "remote_only": true },
+      { "keywords": "Engenheiro de IA", "location": "Brazil", "remote_only": true },
+      { "keywords": "Analista de Dados", "location": "Brazil", "remote_only": true },
+      { "keywords": "Analista de BI", "location": "Brazil", "remote_only": true },
+      { "keywords": "Analytics Engineer", "location": "Brazil", "remote_only": true },
+      { "keywords": "Automação de Processos", "location": "Brazil", "remote_only": true },
+      { "keywords": "Business Operations", "location": "Brazil", "remote_only": true },
+      { "keywords": "RevOps", "location": "Brazil", "remote_only": true },
+      { "keywords": "GTM Engineer", "location": "Brazil", "remote_only": true },
+      { "keywords": "Inteligência de Mercado", "location": "Brazil", "remote_only": true },
+      { "keywords": "Gerente de Projetos Dados", "location": "Brazil", "remote_only": true },
+      { "keywords": "AI Engineer", "location": "Latin America", "remote_only": true },
+      { "keywords": "AI Automation Engineer", "location": "Latin America", "remote_only": true },
+      { "keywords": "Analytics Engineer", "location": "Latin America", "remote_only": true },
+      { "keywords": "GTM Engineer", "location": "Latin America", "remote_only": true }
+    ]
+  },
+  "linkedin_posts": {
+    "enabled": true,
+    "max_posts_total": 48,
+    "posted_limit": "week",
+    "apify_queries": [
+      {
+        "label": "Engenharia de IA & Agentes (Remoto)",
+        "default_location": "Remoto (Brasil)",
+        "q": "(\"contratando\" OR \"vaga\") (\"AI Engineer\" OR \"Agentes de IA\" OR \"LLM\" OR \"IA Generativa\") remoto"
+      },
+      {
+        "label": "Dados, BI & Analytics (Remoto)",
+        "default_location": "Remoto (Brasil)",
+        "q": "(\"contratando\" OR \"vaga\") (\"Analista de Dados\" OR \"Analytics Engineer\" OR \"Power BI\") remoto"
+      },
+      {
+        "label": "Automação, RevOps & BizOps (Remoto)",
+        "default_location": "Remoto (Brasil)",
+        "q": "(\"contratando\" OR \"vaga\") (\"Automação\" OR \"n8n\" OR \"RevOps\" OR \"BizOps\") remoto"
+      },
+      {
+        "label": "Projetos & Ops em Dados/IA (Remoto)",
+        "default_location": "Remoto (Brasil)",
+        "q": "(\"contratando\" OR \"vaga\") (\"Gerente de Projetos\" OR \"Product Operations\" OR \"PMO\") (\"dados\" OR \"IA\") remoto"
+      },
+      {
+        "label": "AI & Analytics LATAM (Dólar/EN)",
+        "default_location": "Remoto (LATAM / USD)",
+        "q": "(\"hiring\" OR \"we're hiring\") (\"AI Engineer\" OR \"AI Automation\" OR \"Analytics Engineer\") (\"LATAM\" OR \"Brazil\")"
+      },
+      {
+        "label": "Processos & Dados (RJ)",
+        "default_location": "Rio de Janeiro, RJ",
+        "q": "(\"contratando\" OR \"vaga\") (\"Processos\" OR \"Melhoria Contínua\" OR \"Dados\") \"Rio de Janeiro\""
+      }
+    ]
+  },
+  "gupy": {
+    "enabled": true,
+    "queries": [
+      { "term": "Analista de Dados", "remote_only": true },
+      { "term": "Business Intelligence", "remote_only": true },
+      { "term": "Power BI", "remote_only": true },
+      { "term": "Automação de Processos", "remote_only": true },
+      { "term": "Gerente de Projetos", "remote_only": true },
+      { "term": "PMO", "remote_only": true },
+      { "term": "Coordenador de Operações", "remote_only": true },
+      { "term": "Analista de Processos", "remote_only": true },
+      { "term": "Product Manager", "remote_only": true },
+      { "term": "RevOps", "remote_only": true },
+      { "term": "Inteligência de Mercado", "remote_only": true },
+      { "term": "Inteligência Artificial", "remote_only": true },
+      { "term": "Analytics Engineer", "remote_only": true },
+      { "term": "Cientista de Dados", "remote_only": true },
+      { "term": "Engenheiro de Processos", "remote_only": false },
+      { "term": "Analista Ambiental", "remote_only": false },
+      { "term": "Melhoria Contínua", "remote_only": false },
+      { "term": "Engenharia Química", "remote_only": false },
+      { "term": "Excelência Operacional", "remote_only": false }
+    ]
+  },
   "google_jobs": {
     "enabled": true,
     "daily_query_budget": 4,
     "queries": [
-      { "q": "Engenheiro de IA remoto", "location": "Brazil" },
-      { "q": "Engenheiro Químico", "location": "Rio de Janeiro, State of Rio de Janeiro, Brazil" },
-      { "q": "Analytics Engineer remoto", "location": "Brazil" },
+      { "q": "Analista de Dados remoto", "location": "Brazil" },
+      { "q": "Analista de BI Power BI remoto", "location": "Brazil" },
+      { "q": "Gerente de Projetos Dados Operações remoto", "location": "Brazil" },
+      { "q": "Automação de Processos IA remoto", "location": "Brazil" },
+      { "q": "Coordenador de Operações remoto", "location": "Brazil" },
       { "q": "Engenheiro de Processos", "location": "Rio de Janeiro, State of Rio de Janeiro, Brazil" },
-      { "q": "AI Engineer remote Brazil", "location": "Brazil" },
-      { "q": "Analista Ambiental", "location": "Rio de Janeiro, State of Rio de Janeiro, Brazil" }
+      { "q": "Melhoria Contínua Lean Six Sigma", "location": "Rio de Janeiro, State of Rio de Janeiro, Brazil" },
+      { "q": "Engenheiro de IA remoto", "location": "Brazil" }
     ]
   },
   "adzuna": {
@@ -49,7 +154,13 @@
       "analytics",
       "business-intelligence",
       "gerente-de-projetos",
-      "coordenador-de-operacoes"
+      "coordenador-de-operacoes",
+      "coordenador-de-processos",
+      "analista-de-negocios",
+      "analista-de-operacoes",
+      "analista-de-projetos",
+      "pmo",
+      "product-manager"
     ]
   },
   "smartrecruiters": {
@@ -63,7 +174,9 @@
   "ashby": {
     "enabled": true,
     "boards": [
-      "deel",
+      "openai",
+      "nubank",
+      "n8n",
       "langchain",
       "replit",
       "ramp",
@@ -76,7 +189,16 @@
       "posthog",
       "supabase",
       "zapier",
-      "notion"
+      "notion",
+      "vanta",
+      "attio",
+      "airbyte",
+      "resend",
+      "llamaindex",
+      "dust",
+      "vapi",
+      "bland",
+      "relevanceai"
     ]
   },
   "remoteok": {
@@ -86,44 +208,44 @@
     "enabled": true,
     "queries": [
       "AI Engineer",
-      "LLM",
-      "AI Agent",
+      "AI Operations",
+      "Automation Engineer",
+      "GTM Engineer",
+      "RevOps",
       "Analytics Engineer",
-      "Data Science",
-      "AI Product Manager",
-      "Automation Engineer"
+      "Data Analyst",
+      "Operations Analyst",
+      "Project Manager"
     ]
   },
   "himalayas": {
     "enabled": true,
     "queries": [
       "AI Engineer",
-      "LLM",
-      "AI Agents",
-      "Data Analytics",
-      "Automation"
+      "AI Operations",
+      "Automation",
+      "RevOps",
+      "Data Analyst",
+      "Operations",
+      "Project Manager"
     ],
     "limit_per_query": 20
   },
   "greenhouse": {
     "enabled": true,
     "boards": [
-      "nubank",
+      "btgpactual",
+      "xpinc",
+      "gitlab",
+      "rdstation",
       "brex",
       "quintoandar",
-      "loft",
       "stone",
       "vtex",
       "gympass",
-      "wellhub",
-      "creditas",
+      "inter",
       "wildlifestudios",
-      "cloudwalk",
-      "buser",
-      "dlocal",
       "ebanx",
-      "loggi",
-      "dock",
       "anthropic",
       "scaleai",
       "databricks",
@@ -135,14 +257,7 @@
   "lever": {
     "enabled": true,
     "boards": [
-      "ifood",
-      "meli",
-      "olxbrasil",
-      "hotmart",
-      "rdstation",
-      "involves",
-      "olist",
-      "pipefy",
+      "ciandt",
       "neon"
     ]
   }

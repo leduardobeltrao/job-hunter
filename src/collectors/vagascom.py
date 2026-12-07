@@ -59,6 +59,9 @@ class VagasComCollector(BaseCollector):
                 location = loc_el.get_text(" ", strip=True)
             location = location or "Brasil"
 
+            date_el = card.select_one("span.data-publicacao")
+            published_at = date_el.get_text(" ", strip=True) if date_el else ""
+
             work_mode = infer_work_mode(f"{title} {location} {description[:300]}")
             if not title or not full_url:
                 continue
@@ -73,6 +76,7 @@ class VagasComCollector(BaseCollector):
                     work_mode=work_mode,
                     url=full_url,
                     description=description,
+                    published_at=published_at,
                     country="Brasil",
                     raw_tags=[level_txt] if level_txt else [],
                 )

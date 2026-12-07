@@ -246,7 +246,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <h1>Radar Diário de Vagas · {{ candidate_name }}</h1>
         <div class="subtitle">Gerado em {{ generated_at }} · Fontes: {{ sources_text }}</div>
       </div>
-      <div class="subtitle">Banco local: <code>data/jobs.db</code></div>
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <a class="btn-apply" href="http://127.0.0.1:8765" target="_blank" rel="noopener">📋 Abrir Painel CRM (Salvar Candidaturas &amp; Feedback)</a>
+      </div>
     </header>
 
     <section class="kpis">
@@ -306,6 +308,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             <a class="job-title" href="{{ j.url }}" target="_blank" rel="noopener">{{ j.title }}</a>
             <div class="company-line">
               <strong>{{ j.company }}</strong> · {{ j.location }}
+              {% if j.published_at %} · 📅 {{ j.published_at }}{% endif %}
               {% if j.salary %} · <span style="color:#34d399">{{ j.salary }}</span>{% endif %}
             </div>
           </div>
@@ -347,8 +350,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         {% endif %}
 
         <div class="card-footer">
-          <span>Título: {{ "%.0f"|format(m.title_score) }}/40 · Skills: {{ "%.0f"|format(m.skills_score) }}/35 · Local: {{ "%.0f"|format(m.location_score) }}/15</span>
-          <a class="btn-apply" href="{{ j.url }}" target="_blank" rel="noopener">Abrir vaga &rarr;</a>
+          <span>Título: {{ "%.0f"|format(m.title_score) }}/30 · Skills: {{ "%.0f"|format(m.skills_score) }}/35 · Local: {{ "%.0f"|format(m.location_score) }}/12</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn-apply" style="background:rgba(16,185,129,0.2);border:1px solid rgba(16,185,129,0.5);color:#6ee7b7;cursor:pointer;"
+              onclick="markAppliedFromReport(this, {{ j.title|tojson }}, {{ j.company|tojson }}, {{ j.url|tojson }})">✅ Me cadastrei</button>
+            <a class="btn-apply" href="{{ j.url }}" target="_blank" rel="noopener">Abrir vaga &rarr;</a>
+          </div>
         </div>
       </article>
       {% endfor %}
@@ -383,6 +390,28 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       onlyNewBtn.classList.toggle('active', onlyNew);
       applyFilters();
     });
+
+    async function markAppliedFromReport(btn, title, company, url) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Salvando...';
+      try {
+        const res = await fetch('http://127.0.0.1:8765/api/jobs/mark-applied', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title, company, url })
+        });
+        if (res.ok) {
+          btn.textContent = '✅ Candidatura salva!';
+          btn.style.background = 'rgba(16,185,129,0.35)';
+          return;
+        }
+        throw new Error('HTTP ' + res.status);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = '✅ Me cadastrei';
+        alert('Abra primeiro o Painel CRM (scripts/abrir_painel.bat) para salvar a candidatura no banco local.');
+      }
+    }
   </script>
 </body>
 </html>

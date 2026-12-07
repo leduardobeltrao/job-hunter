@@ -7,11 +7,18 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from .collectors.linkedin_posts import extract_post_apply_urls
 from .db import JobDatabase
 from .resume_tailor import detect_language, detect_track, generate_tailored_kit
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _smart_title_pt(name: str) -> str:
+    lower_words = {"da", "de", "do", "das", "dos", "e"}
+    parts = (name or "").strip().split()
+    return " ".join(w.lower() if (i > 0 and w.lower() in lower_words) else w.capitalize() for i, w in enumerate(parts))
 
 
 def _load_candidate_info() -> dict[str, str]:
@@ -23,6 +30,7 @@ def _load_candidate_info() -> dict[str, str]:
         "phone": "",
         "phone_br": "",
         "linkedin": "",
+        "github": "",
         "city_pt": "Rio de Janeiro, RJ",
         "city_en": "Rio de Janeiro, Brazil",
     }
@@ -30,20 +38,25 @@ def _load_candidate_info() -> dict[str, str]:
     if master_path.exists():
         try:
             contact = json.loads(master_path.read_text(encoding="utf-8")).get("contact", {})
-            full = (contact.get("name") or "").title()
+            full = _smart_title_pt(contact.get("name") or "")
             parts = full.split()
             defaults["full_name"] = full
-            defaults["first_name"] = " ".join(parts[:2]) if len(parts) >= 2 else full
-            defaults["last_name"] = parts[-1] if parts else ""
+            defaults["first_name"] = " ".join(parts[:2]) if len(parts) >= 3 else (parts[0] if parts else "")
+            defaults["last_name"] = " ".join(parts[2:]) if len(parts) >= 3 else (parts[-1] if len(parts) > 1 else "")
             defaults["email"] = contact.get("email") or ""
             phone_raw = contact.get("phone") or ""
             defaults["phone_br"] = phone_raw
             digits = "".join(ch for ch in phone_raw if ch.isdigit())
             defaults["phone"] = f"+55 {digits}" if digits and not digits.startswith("55") else phone_raw
-            li = contact.get("linkedin") or ""
-            defaults["linkedin"] = li if li.startswith("http") else (f"https://www.{li}" if li else "")
-            defaults["city_pt"] = contact.get("location_pt") or defaults["city_pt"]
-            defaults["city_en"] = contact.get("location_en") or defaults["city_en"]
+            links = [p.strip() for p in (contact.get("linkedin") or "").split("|") if p.strip()]
+            for lnk in links:
+                full_lnk = lnk if lnk.startswith("http") else f"https://www.{lnk}"
+                if "linkedin.com" in lnk.lower():
+                    defaults["linkedin"] = full_lnk
+                elif "github.com" in lnk.lower():
+                    defaults["github"] = lnk if lnk.startswith("http") else f"https://{lnk}"
+            defaults["city_pt"] = (contact.get("location_pt") or defaults["city_pt"]).split("(")[0].strip()
+            defaults["city_en"] = (contact.get("location_en") or defaults["city_en"]).split("(")[0].strip()
         except Exception:
             pass
     return defaults
@@ -149,21 +162,36 @@ def build_form_answers(job: dict[str, Any], track: str | None = None, lang: str 
     ]
 
 
+def _iter_targets(page: Any) -> list[Any]:
+    """Retorna a página principal e todos os iframes (ex: Greenhouse embed)."""
+    targets: list[Any] = [page]
+    try:
+        for fr in page.frames:
+            if fr != page.main_frame:
+                targets.append(fr)
+    except Exception:
+        pass
+    return targets
+
+
 def _try_fill(page: Any, selectors: list[str], value: str) -> bool:
-    for sel in selectors:
-        try:
-            loc = page.locator(sel).first
-            if loc.count() > 0 and loc.is_visible():
-                current = ""
-                try:
-                    current = loc.input_value(timeout=1000) or ""
-                except Exception:
-                    pass
-                if not current.strip():
-                    loc.fill(value, timeout=2000)
-                return True
-        except Exception:
-            continue
+    if not value:
+        return False
+    for target in _iter_targets(page):
+        for sel in selectors:
+            try:
+                loc = target.locator(sel).first
+                if loc.count() > 0 and loc.is_visible():
+                    current = ""
+                    try:
+                        current = loc.input_value(timeout=1000) or ""
+                    except Exception:
+                        pass
+                    if not current.strip():
+                        loc.fill(value, timeout=2000)
+                    return True
+            except Exception:
+                continue
     return False
 
 
@@ -177,14 +205,15 @@ def _try_upload_resume(page: Any, pdf_path: Path) -> bool:
         'input[type="file"][accept*="pdf" i]',
         'input[type="file"]',
     ]
-    for sel in selectors:
-        try:
-            loc = page.locator(sel).first
-            if loc.count() > 0:
-                loc.set_input_files(str(pdf_path.resolve()), timeout=3000)
-                return True
-        except Exception:
-            continue
+    for target in _iter_targets(page):
+        for sel in selectors:
+            try:
+                loc = target.locator(sel).first
+                if loc.count() > 0:
+                    loc.set_input_files(str(pdf_path.resolve()), timeout=3000)
+                    return True
+            except Exception:
+                continue
     return False
 
 
@@ -238,6 +267,11 @@ def run_assisted_apply(job_id: int) -> None:
     pdf_path = Path(pdf_path_str)
     lang = detect_language(job.get("title") or "", job.get("description") or "", job.get("country") or "")
     url = job.get("url") or ""
+    if job.get("source") == "linkedin_posts" or "linkedin.com/posts/" in url.lower():
+        post_apply_urls = extract_post_apply_urls(job.get("description") or "")
+        if post_apply_urls:
+            url = post_apply_urls[0]
+            print(f"[OK] Link real de candidatura extraído do post: {url}")
 
     print(f"[OK] Abrindo Chrome assistido para: {job['title']} ({job['company']})")
     print(f"[OK] Currículo pronto para anexo: {pdf_path}")
@@ -335,6 +369,18 @@ def run_assisted_apply(job_id: int) -> None:
             cand["linkedin"],
         ):
             filled.append("LinkedIn")
+
+        if cand["github"] and _try_fill(
+            page,
+            [
+                'input[name*="github" i]',
+                'input[id*="github" i]',
+                'input[placeholder*="github" i]',
+                'input[aria-label*="github" i]',
+            ],
+            cand["github"],
+        ):
+            filled.append("GitHub")
 
         if _try_fill(
             page,

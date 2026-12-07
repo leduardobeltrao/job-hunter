@@ -8,6 +8,10 @@ from .vagascom import VagasComCollector
 from .smartrecruiters import SmartRecruitersCollector
 from .google_jobs import GoogleJobsCollector
 from .adzuna import AdzunaCollector
+from .linkedin import LinkedInCollector
+from .linkedin_posts import LinkedInPostsCollector
+from .apify_linkedin_jobs import ApifyLinkedInJobsCollector
+from .gupy import GupyCollector
 
 __all__ = [
     "AshbyCollector",
@@ -20,4 +24,8 @@ __all__ = [
     "SmartRecruitersCollector",
     "GoogleJobsCollector",
     "AdzunaCollector",
+    "LinkedInCollector",
+    "LinkedInPostsCollector",
+    "ApifyLinkedInJobsCollector",
+    "GupyCollector",
 ]

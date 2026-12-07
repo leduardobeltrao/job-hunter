@@ -16,13 +16,13 @@ ADZUNA_BR_URL = "https://api.adzuna.com/v1/api/jobs/br/search/1"
 class AdzunaCollector(BaseCollector):
     name = "adzuna"
 
-    def _fetch_query(self, app_id: str, app_key: str, what: str, where: str, limit: int) -> list[Job]:
+    def _fetch_query(self, app_id: str, app_key: str, what: str, where: str, limit: int, max_age_days: int = 10) -> list[Job]:
         params: dict[str, Any] = {
             "app_id": app_id,
             "app_key": app_key,
             "what": what,
             "results_per_page": limit,
-            "max_days_old": 14,
+            "max_days_old": max_age_days,
             "sort_by": "date",
             "content-type": "application/json",
         }
@@ -84,6 +84,7 @@ class AdzunaCollector(BaseCollector):
 
         queries = config.get("queries", [])
         limit = int(config.get("limit_per_query", 20))
+        max_age_days = int(config.get("max_age_days", 10))
         seen_ids: set[str] = set()
         results: list[Job] = []
 
@@ -96,6 +97,7 @@ class AdzunaCollector(BaseCollector):
                     q.get("what", ""),
                     q.get("where", ""),
                     limit,
+                    max_age_days,
                 ): q
                 for q in queries
                 if q.get("what")

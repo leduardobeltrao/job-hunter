@@ -23,57 +23,63 @@ RESUME_HTML_TEMPLATE = """<!DOCTYPE html>
   <style>
     @page {
       size: A4;
-      margin: 13mm 15mm 13mm 15mm;
+      margin: 9mm 11mm 9mm 11mm;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: 'Segoe UI', Calibri, Arial, sans-serif;
       color: #1f2937;
-      font-size: 9.6pt;
-      line-height: 1.38;
+      font-size: 8.5pt;
+      line-height: 1.24;
     }
     .header {
       text-align: center;
-      margin-bottom: 10px;
+      margin-bottom: 5px;
     }
     .header h1 {
-      margin: 0 0 4px 0;
-      font-size: 16.5pt;
+      margin: 0 0 1px 0;
+      font-size: 14.2pt;
       font-weight: 700;
       color: #1b365d;
       letter-spacing: 0.03em;
     }
+    .target-role {
+      font-size: 9.2pt;
+      font-weight: 600;
+      color: #334155;
+      margin: 0 0 2px 0;
+    }
     .contact-line {
-      font-size: 8.8pt;
+      font-size: 8.1pt;
       color: #4b5563;
     }
     .section {
-      margin-top: 10px;
+      margin-top: 6px;
     }
     .section-title {
-      font-size: 9.8pt;
+      font-size: 8.8pt;
       font-weight: 700;
       color: #1b365d;
       text-transform: uppercase;
       letter-spacing: 0.05em;
-      border-bottom: 1.2px solid #cbd5e1;
-      padding-bottom: 2px;
-      margin: 0 0 6px 0;
+      border-bottom: 1px solid #cbd5e1;
+      padding-bottom: 1.5px;
+      margin: 0 0 3.5px 0;
     }
     .summary {
       margin: 0;
       text-align: justify;
     }
     .skill-row {
-      margin: 2px 0;
+      margin: 1.5px 0;
     }
     .skill-label {
       font-weight: 700;
       color: #111827;
     }
     .exp-item {
-      margin-bottom: 8px;
+      margin-bottom: 4.5px;
       page-break-inside: avoid;
     }
     .exp-header {
@@ -85,7 +91,7 @@ RESUME_HTML_TEMPLATE = """<!DOCTYPE html>
     .exp-role {
       font-weight: 700;
       color: #1b365d;
-      font-size: 9.7pt;
+      font-size: 8.7pt;
     }
     .exp-company {
       font-weight: 700;
@@ -94,19 +100,19 @@ RESUME_HTML_TEMPLATE = """<!DOCTYPE html>
     .exp-period {
       font-style: italic;
       color: #4b5563;
-      font-size: 8.8pt;
+      font-size: 8.1pt;
       white-space: nowrap;
     }
     ul {
-      margin: 3px 0 0 0;
-      padding-left: 16px;
+      margin: 2px 0 0 0;
+      padding-left: 14px;
     }
     li {
-      margin-bottom: 2.5px;
+      margin-bottom: 1.5px;
       text-align: justify;
     }
     .proj-item {
-      margin-bottom: 5px;
+      margin-bottom: 3px;
       page-break-inside: avoid;
     }
     .proj-title {
@@ -116,7 +122,7 @@ RESUME_HTML_TEMPLATE = """<!DOCTYPE html>
     .edu-row {
       display: flex;
       justify-content: space-between;
-      margin-bottom: 3px;
+      margin-bottom: 2px;
     }
     .edu-degree {
       font-weight: 700;
@@ -124,13 +130,20 @@ RESUME_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     .edu-meta {
       color: #4b5563;
-      font-size: 9pt;
+      font-size: 8.2pt;
+    }
+    .certs-inline {
+      margin: 0;
+      color: #1f2937;
     }
   </style>
 </head>
 <body>
   <div class="header">
     <h1>{{ contact.name }}</h1>
+    {% if target_role %}
+    <div class="target-role">{{ target_role }}</div>
+    {% endif %}
     <div class="contact-line">
       {{ contact.location }} &nbsp;|&nbsp; {{ contact.phone }} &nbsp;|&nbsp; {{ contact.email }} &nbsp;|&nbsp; {{ contact.linkedin }}
     </div>
@@ -190,11 +203,7 @@ RESUME_HTML_TEMPLATE = """<!DOCTYPE html>
 
   <div class="section">
     <h2 class="section-title">{{ labels.certifications }}</h2>
-    <ul>
-      {% for cert in certifications %}
-      <li>{{ cert }}</li>
-      {% endfor %}
-    </ul>
+    <p class="certs-inline">{{ certifications | join(' &nbsp;·&nbsp; ') }}</p>
   </div>
 </body>
 </html>
@@ -218,11 +227,22 @@ def _find_chrome() -> Path | None:
     return None
 
 
+def _has_kw(text: str, term: str) -> bool:
+    t = (term or "").lower().strip()
+    if not t:
+        return False
+    if " " not in t and all(ch.isalnum() or ch in "+#.-" for ch in t):
+        return re.search(rf"(?<![a-zà-ÿ0-9]){re.escape(t)}(?![a-zà-ÿ0-9])", text) is not None
+    return re.search(rf"(?<![a-zà-ÿ0-9]){re.escape(t)}(?![a-zà-ÿ0-9])", text) is not None
+
+
 def detect_language(title: str, description: str, country: str = "") -> str:
     text = f"{title} {description[:1500]}".lower()
-    pt_hits = sum(1 for w in (" vaga ", " experiência ", " requisitos ", " engenharia ", " dados ", " remoto ", " atuação ", " empresa ", " conhecimento ", " formação ") if w in f" {text} ")
-    en_hits = sum(1 for w in (" experience ", " requirements ", " engineering ", " responsibilities ", " skills ", " build ", " remote ", " team ", " working ", " strong ") if w in f" {text} ")
-    if en_hits >= pt_hits + 2:
+    pt_words = ("vaga", "experiência", "experiencia", "requisitos", "engenharia", "dados", "remoto", "atuação", "empresa", "conhecimento", "formação", "benefícios")
+    en_words = ("experience", "requirements", "engineering", "responsibilities", "skills", "build", "remote", "team", "working", "strong", "qualifications", "benefits")
+    pt_hits = sum(1 for w in pt_words if _has_kw(text, w))
+    en_hits = sum(1 for w in en_words if _has_kw(text, w))
+    if en_hits >= pt_hits + 1 and en_hits >= 2:
         return "en"
     if pt_hits >= en_hits + 1:
         return "pt"
@@ -230,25 +250,42 @@ def detect_language(title: str, description: str, country: str = "") -> str:
 
 
 def detect_track(title: str, description: str) -> str:
-    text = f"{title} {title} {description[:2000]}".lower()
+    title_low = (title or "").lower()
+    text = f"{title_low} {title_low} {(description or '')[:2000].lower()}"
     scores = {
         "ai_agents": 0,
         "data_analytics_pm": 0,
         "chemical_process_env": 0,
     }
-    ai_kws = ("ai agent", "agentes de ia", "llm", "genai", "gen ai", "generative ai", "ia generativa", "ai engineer", "engenheiro de ia", "langchain", "langgraph", "rag", "prompt", "multiagente", "multi-agent", "ai automation", "automação e ia", "openai", "anthropic", "agentic")
-    data_kws = ("analytics engineer", "data scientist", "cientista de dados", "data engineer", "engenheiro de dados", "power bi", "business intelligence", "project manager", "product manager", "gerente de projetos", "pmo", "dashboard", "sql", "finops", "revops")
-    chem_kws = ("engenheiro químico", "engenheiro quimico", "engenharia química", "chemical engineer", "engenheiro de processos", "process engineer", "ambiental", "licenciamento", "efluentes", "água purificada", "osmose reversa", "utilidades", "lean six sigma", "green belt", "iso 14001", "iso 9001", "planta industrial", "manufatura", "meio ambiente", "sgi")
+    ai_kws = (
+        "ai agent", "agentes de ia", "llm", "llms", "genai", "gen ai", "generative ai",
+        "ia generativa", "ai engineer", "engenheiro de ia", "inteligência artificial",
+        "inteligencia artificial", "langchain", "langgraph", "rag", "prompt engineering",
+        "multiagente", "multi-agent", "ai automation", "automação e ia", "openai",
+        "anthropic", "agentic",
+    )
+    data_kws = (
+        "analytics engineer", "data scientist", "cientista de dados", "data engineer",
+        "engenheiro de dados", "power bi", "business intelligence", "project manager",
+        "product manager", "gerente de projetos", "pmo", "dashboard", "sql", "finops", "revops",
+    )
+    chem_kws = (
+        "engenheiro químico", "engenheiro quimico", "engenharia química", "chemical engineer",
+        "engenheiro de processos", "process engineer", "ambiental", "licenciamento",
+        "efluentes", "água purificada", "osmose reversa", "utilidades", "lean six sigma",
+        "green belt", "iso 14001", "iso 9001", "planta industrial", "manufatura",
+        "meio ambiente", "sgi", "melhoria contínua", "melhoria continua",
+    )
 
     for k in ai_kws:
-        if k in text:
-            scores["ai_agents"] += 3 if k in title.lower() else 1
+        if _has_kw(text, k):
+            scores["ai_agents"] += 3 if _has_kw(title_low, k) else 1
     for k in data_kws:
-        if k in text:
-            scores["data_analytics_pm"] += 3 if k in title.lower() else 1
+        if _has_kw(text, k):
+            scores["data_analytics_pm"] += 3 if _has_kw(title_low, k) else 1
     for k in chem_kws:
-        if k in text:
-            scores["chemical_process_env"] += 4 if k in title.lower() else 2
+        if _has_kw(text, k):
+            scores["chemical_process_env"] += 4 if _has_kw(title_low, k) else 2
 
     best = max(scores, key=lambda k: scores[k])
     return best if scores[best] > 0 else "ai_agents"
@@ -310,9 +347,16 @@ def _maybe_polish_with_llm(
         return base_summary, base_dm
 
 
+def _clean_title_for_dm(title: str) -> str:
+    t = (title or "vaga").strip()
+    t = re.sub(r"\s*\([^)]*(?:vaga|pcd|defici[eê]ncia|afirmativa|ref#)[^)]*\)", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s*\|\s*REF#\S+", "", t, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", t).strip() or "vaga"
+
+
 def _build_default_dm(job: dict[str, Any], track: str, lang: str) -> str:
     company = job.get("company") or "empresa"
-    title = job.get("title") or "vaga"
+    title = _clean_title_for_dm(job.get("title") or "vaga")
     if lang == "en":
         if track == "ai_agents":
             return (
@@ -393,22 +437,60 @@ def generate_tailored_kit(
     base_dm = _build_default_dm(job, track, lang)
     summary, linkedin_dm = _maybe_polish_with_llm(job, base_summary, base_dm, lang, portfolio_text)
 
-    # 2. Competências ordenadas por relevância para a trilha + skills citadas na vaga primeiro
+    # 2. Competências ordenadas por relevância para a trilha + skills citadas na vaga primeiro (com idioma separado)
+    def _item_matches_job(item: str) -> bool:
+        if _has_kw(job_text_low, item):
+            return True
+        # Quebra skills compostas (ex: "AWS EKS (Kubernetes)", "REST / GraphQL APIs")
+        for sub in re.split(r"[/&(),]", item):
+            tok = sub.strip()
+            if len(tok) >= 3 and tok.lower() not in ("apis", "systems", "integration", "management"):
+                if _has_kw(job_text_low, tok):
+                    return True
+        return False
+
+    def _get_group_items(sg: dict[str, Any]) -> list[str]:
+        return sg.get(f"items_{lang}") or sg.get("items") or []
+
     def group_priority(sg: dict[str, Any]) -> tuple[int, int]:
         tracks = sg.get("tracks", [])
         idx = tracks.index(track) if track in tracks else 99
-        hits = sum(1 for it in sg["items"] if it.lower() in job_text_low)
+        hits = sum(1 for it in _get_group_items(sg) if _item_matches_job(it))
         return (idx, -hits)
 
-    ordered_groups = sorted(master["skill_groups"], key=group_priority)
+    # Feedback loop: prioriza skills que já geraram avanço real (teste/entrevista/proposta) no jobs.db
+    try:
+        from .email_tracker import load_winning_keywords
+        winning_kws = set(load_winning_keywords())
+    except Exception:
+        winning_kws = set()
+
+    def _item_won_before(item: str) -> bool:
+        if not winning_kws:
+            return False
+        it_low = item.lower()
+        return any(w in it_low for w in winning_kws)
+
+    # Filtra grupos irrelevantes (ex: oculta Engenharia Química em vagas puras de AI Agents)
+    eligible_groups = [
+        sg for sg in master["skill_groups"]
+        if track in sg.get("tracks", []) or any(_item_matches_job(it) for it in _get_group_items(sg))
+    ]
+    ordered_groups = sorted(eligible_groups, key=group_priority)
     rendered_skill_groups = []
     matched_ats_keywords: list[str] = []
+    winning_boosted_keywords: list[str] = []
     for sg in ordered_groups:
-        # Coloca os itens mencionados na vaga no início da linha
-        items_sorted = sorted(sg["items"], key=lambda it: (0 if it.lower() in job_text_low else 1))
+        items_lang = _get_group_items(sg)
+        items_sorted = sorted(
+            items_lang,
+            key=lambda it: (0 if _item_matches_job(it) else 1, 0 if _item_won_before(it) else 1),
+        )
         for it in items_sorted:
-            if it.lower() in job_text_low and it not in matched_ats_keywords:
+            if _item_matches_job(it) and it not in matched_ats_keywords:
                 matched_ats_keywords.append(it)
+            if _item_won_before(it) and it not in winning_boosted_keywords:
+                winning_boosted_keywords.append(it)
         rendered_skill_groups.append(
             {
                 "label": sg[f"label_{lang}"],
@@ -425,14 +507,16 @@ def generate_tailored_kit(
             bullets_raw,
             key=lambda b: (0 if track in b.get("tags", []) else 1),
         )
-        # Se for trilha química, compacta Seazone para 2 bullets e expande P&G/INEA; se for IA, expande Seazone e compacta estágio P&G
+        # Compactação inteligente por trilha para garantir 1 página A4 cravada
         max_bullets = 3
         if track == "chemical_process_env" and exp["id"].startswith("seazone"):
             max_bullets = 2
-        elif track == "ai_agents" and exp["id"] == "pg_intern":
+        elif track in ("ai_agents", "data_analytics_pm") and exp["id"] in ("pg_intern", "inea"):
             max_bullets = 1
-        elif track == "ai_agents" and exp["id"] == "inea":
-            max_bullets = 1
+        elif track == "ai_agents" and exp["id"] == "pg_eng":
+            max_bullets = 2
+        elif track == "data_analytics_pm" and exp["id"] == "pg_eng":
+            max_bullets = 2
 
         rendered_experiences.append(
             {
@@ -449,7 +533,7 @@ def generate_tailored_kit(
         hits = sum(1 for tok in re.findall(r"[a-zà-ÿ]{4,}", p[f"title_{lang}"].lower()) if tok in job_text_low)
         return (in_track, -hits)
 
-    selected_projects = sorted(master["projects"], key=proj_priority)[:4]
+    selected_projects = sorted(master["projects"], key=proj_priority)[:3]
     rendered_projects = [
         {"title": p[f"title_{lang}"], "desc": p[f"desc_{lang}"]}
         for p in selected_projects
@@ -489,9 +573,19 @@ def generate_tailored_kit(
     ]
     certifications = master[f"certifications_{lang}"]
 
+    def _clean_target_role(raw_t: str) -> str:
+        t = re.sub(r"^\[[^\]]+\]\s*", "", (raw_t or "").strip())
+        t = re.sub(r"\s*[|–—-]\s*(?:remoto|remote|home\s*office|brasil|brazil|curitiba.*|preferência.*)$", "", t, flags=re.IGNORECASE)
+        t = re.sub(r"\s*\([^)]*(?:remoto|remote|híbrido|presencial|brasil|rj|sp)[^)]*\)", "", t, flags=re.IGNORECASE)
+        t = re.sub(r"\s+", " ", t).strip(" -:|,")
+        return t[:72] if len(t) >= 4 else ""
+
+    target_role = _clean_target_role(title)
+
     html = Template(RESUME_HTML_TEMPLATE).render(
         lang=lang,
         contact=contact,
+        target_role=target_role,
         labels=labels,
         summary=summary,
         skill_groups=rendered_skill_groups,

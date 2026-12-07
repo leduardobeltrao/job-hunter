@@ -9,6 +9,17 @@ from ..models import Job
 from .base import BaseCollector, DEFAULT_HEADERS, infer_work_mode, strip_html
 
 
+BOARD_COMPANY_NAMES: dict[str, str] = {
+    "gympass": "Wellhub",
+    "wildlifestudios": "Wildlife Studios",
+    "scaleai": "Scale AI",
+    "quintoandar": "QuintoAndar",
+    "ebanx": "EBANX",
+    "vtex": "VTEX",
+    "inter": "Banco Inter",
+}
+
+
 class GreenhouseCollector(BaseCollector):
     name = "greenhouse"
 
@@ -20,6 +31,7 @@ class GreenhouseCollector(BaseCollector):
         payload = resp.json()
         items = payload.get("jobs", []) if isinstance(payload, dict) else []
 
+        company_name = BOARD_COMPANY_NAMES.get(board.lower(), board.capitalize())
         jobs: list[Job] = []
         for item in items:
             job_id = str(item.get("id", ""))
@@ -54,7 +66,7 @@ class GreenhouseCollector(BaseCollector):
                     external_id=f"{board}:{job_id}",
                     source=self.name,
                     title=title,
-                    company=board.capitalize(),
+                    company=company_name,
                     location=location or "Não informado",
                     work_mode=work_mode,
                     url=job_url,
