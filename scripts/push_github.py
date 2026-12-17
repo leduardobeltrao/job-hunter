@@ -6,8 +6,10 @@ personal config JSONs) are never uploaded.
 from __future__ import annotations
 
 import base64
+import datetime
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +17,15 @@ from pathlib import Path
 REPO = "leduardobeltrao/job-hunter"
 BRANCH = "main"
 ROOT = Path(__file__).resolve().parent.parent
+
+SECRET_PATTERNS = [
+    re.compile(r"gh[po]_[A-Za-z0-9]{20,}"),
+    re.compile(r"AIza[0-9A-Za-z\-_]{30,}"),
+    re.compile(r"gsk_[A-Za-z0-9]{20,}"),
+    re.compile(r"sk-[A-Za-z0-9]{20,}"),
+    re.compile(r"apify_api_[A-Za-z0-9]{20,}"),
+    re.compile(r"dudu1198dudu@gmail\.com", re.IGNORECASE),
+]
 
 IGNORED_DIRS = {
     ".venv",
@@ -75,12 +86,21 @@ def collect_local_files() -> dict[str, Path]:
     return files
 
 
+def has_secret(data: bytes) -> str | None:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    for pat in SECRET_PATTERNS:
+        if pat.search(text):
+            return pat.pattern
+    return None
+
+
 def main() -> int:
-    message = (
-        " ".join(sys.argv[1:]).strip()
-        if len(sys.argv) > 1
-        else "Sync local agent improvements"
-    )
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    today = datetime.date.today().isoformat()
+    custom_message = " ".join(sys.argv[1:]).strip() if len(sys.argv) > 1 else ""
 
     ref = gh_api(f"repos/{REPO}/git/ref/heads/{BRANCH}")
     head_sha = ref["object"]["sha"]
@@ -95,9 +115,7 @@ def main() -> int:
     }
 
     local_files = collect_local_files()
-    tree_entries: list[dict] = []
-    added: list[str] = []
-    modified: list[str] = []
+    changed_files: list[tuple[str, bytes, bool]] = []
 
     for rel_path, file_path in sorted(local_files.items()):
         data = file_path.read_bytes()
@@ -105,6 +123,22 @@ def main() -> int:
         if remote_blobs.get(rel_path) == sha:
             continue
 
+        matched = has_secret(data)
+        if matched:
+            print(f"[{now}] [ABORTADO] Possivel segredo/PII detectado em {rel_path} (padrao: {matched}).")
+            return 2
+
+        changed_files.append((rel_path, data, rel_path in remote_blobs))
+
+    if not changed_files:
+        print(f"[{now}] Nenhuma alteracao para subir — repositorio ja esta atualizado.")
+        return 0
+
+    tree_entries: list[dict] = []
+    added: list[str] = []
+    modified: list[str] = []
+
+    for rel_path, data, existed in changed_files:
         blob = gh_api(
             f"repos/{REPO}/git/blobs",
             method="POST",
@@ -121,16 +155,24 @@ def main() -> int:
                 "sha": blob["sha"],
             }
         )
-        if rel_path in remote_blobs:
+        if existed:
             modified.append(rel_path)
         else:
             added.append(rel_path)
 
-    if not tree_entries:
-        print("Nenhuma alteracao para subir — repositorio ja esta atualizado.")
-        return 0
+    if custom_message:
+        message = custom_message
+    else:
+        summary_parts = []
+        if added:
+            summary_parts.append(f"{len(added)} added")
+        if modified:
+            summary_parts.append(f"{len(modified)} modified")
+        header = f"Daily sync ({today}): {', '.join(summary_parts)}"
+        details = [f"+ {p}" for p in added] + [f"~ {p}" for p in modified]
+        message = header + "\n\n" + "\n".join(details[:30])
 
-    print(f"Subindo {len(added)} novos e {len(modified)} modificados...")
+    print(f"[{now}] Subindo {len(added)} novos e {len(modified)} modificados...")
     new_tree = gh_api(
         f"repos/{REPO}/git/trees",
         method="POST",
@@ -151,7 +193,7 @@ def main() -> int:
         payload={"sha": new_commit["sha"], "force": False},
     )
 
-    print(f"Commit publicado: {new_commit['sha'][:7]} — {message}")
+    print(f"[{now}] Commit publicado: {new_commit['sha'][:7]} — {message.splitlines()[0]}")
     if added:
         print("Novos:")
         for p in added:
