@@ -54,6 +54,27 @@ US_EU_ONLY_HINTS = (
     "canada - remote", "remote - canada", "emea - remote", "remote - emea",
 )
 
+US_EU_DESC_RESIDENCY_HINTS = (
+    "must be legally authorized to work in the united states",
+    "authorized to work in the u.s.",
+    "authorized to work in the us",
+    "us work authorization required",
+    "u.s. work authorization required",
+    "must reside in the united states",
+    "must reside in the us",
+    "must be located in the united states",
+    "must be based in the us",
+    "candidates must be based in the u.s.",
+    "united states residents only",
+    "us residents only",
+    "eu residents only",
+    "must reside in the eu",
+    "must be based in the uk",
+    "right to work in the uk",
+    "eligible to work in canada",
+    "must reside in canada",
+)
+
 NON_RJ_CITY_TITLE_HINTS = (
     "são paulo", "sao paulo", "/sp", " - sp", "(sp)", "campinas", "barueri", "alphaville",
     "osasco", "belo horizonte", "/mg", " - mg", "curitiba", "/pr", "porto alegre", "/rs",
@@ -333,18 +354,51 @@ def _detect_explicit_onsite_hybrid(title_low: str, loc_low: str, desc_low: str) 
         for m in (
             "100% remoto", "100% home office", "fully remote",
             "remote – brazil", "remote - brazil", "modelo remoto", "trabalho 100% remoto",
+            "vaga 100% remota", "remote-first",
         )
     )
     if has_strong_remote:
         return False
     strong_hybrid_onsite = (
-        "modelo híbrido", "modelo hibrido", "formato híbrido", "formato hibrido",
+        "modelo híbrido", "modelo hibrido", "modelos híbridos", "modelos hibridos",
+        "formato híbrido", "formato hibrido",
         "regime híbrido", "regime hibrido", "trabalho híbrido", "trabalho hibrido",
-        "atuação híbrida", "vaga híbrida", "hybrid work model", "days in the office",
+        "atuação híbrida", "atuacao hibrida", "vaga híbrida", "vaga hibrida",
+        "hybrid work model", "days in the office",
         "dias presenciais", "modelo presencial", "regime presencial", "100% presencial",
-        "trabalho presencial", "atuação presencial",
+        "trabalho presencial", "atuação presencial", "atuacao presencial", "vaga presencial",
+        "local de trabalho: local", "vale-transporte", "vale transporte",
+        "ônibus fretado", "onibus fretado", "refeitório no local", "refeitorio no local",
+        "refeição no local", "refeicao no local", "restaurante na empresa",
     )
-    return any(m in desc_low for m in strong_hybrid_onsite)
+    if any(m in desc_low for m in strong_hybrid_onsite):
+        return True
+    # Mercado Livre / Gupy / LinkedIn costumam terminar a descrição com "Presencial" isolado
+    if re.search(r"(?:^|[.!?:]\s+|\n)\s*presencial\s*[.!]?\s*$", desc_low.strip()):
+        return True
+    # Falso positivo clássico do LinkedIn (f_WT=2): "Remoto (Cidade fora do RJ)" sem nenhum sinal de remoto na descrição
+    m_loc = re.match(r"^\s*remoto\s*\(([^)]+)\)", loc_low)
+    if m_loc and len(desc_low.strip()) >= 120:
+        inner_low = m_loc.group(1).strip().lower()
+        is_generic_or_rj = any(
+            ok in inner_low
+            for ok in (
+                "brasil", "brazil", "latam", "worldwide", "anywhere",
+                "qualquer lugar", "rio de janeiro", "rj", "remoto", "remote",
+            )
+        )
+        if not is_generic_or_rj:
+            combined = f"{title_low} {desc_low}"
+            any_remote_signal = any(
+                k in combined
+                for k in (
+                    "remoto", "remote", "home office", "homeoffice", "teletrabalho",
+                    "anywhere", "work from home", "wfh", "à distância", "a distancia",
+                )
+            )
+            if not any_remote_signal:
+                return True
+    return False
 
 
 def _detect_non_rj_residency_requirement(desc_low: str) -> bool:
@@ -414,8 +468,14 @@ class JobMatcher:
                 )
 
         # 1b. Exclusão de vagas remotas restritas a EUA/Europa (não elegíveis do Brasil)
-        if any(h in loc_low or h in title_low for h in US_EU_ONLY_HINTS) and not any(
-            ok in loc_low for ok in ("latam", "latin america", "brazil", "brasil", "worldwide", "anywhere", "global")
+        is_brazil_confirmed = (
+            job.source == "bridglabs"
+            or "Brazil-Confirmed" in (job.raw_tags or [])
+            or any(ok in loc_low for ok in ("latam", "latin america", "brazil", "brasil", "worldwide", "anywhere", "global"))
+        )
+        if not is_brazil_confirmed and (
+            any(h in loc_low or h in title_low for h in US_EU_ONLY_HINTS)
+            or any(h in desc_low for h in US_EU_DESC_RESIDENCY_HINTS)
         ):
             return MatchResult(
                 job=job,
@@ -427,31 +487,68 @@ class JobMatcher:
                 location_score=0.0,
                 location_bucket="excluded",
                 excluded=True,
-                exclude_reason="Restrita a EUA/Europa",
+                exclude_reason="Restrita a EUA/Europa (não contrata residente no Brasil)",
             )
 
-        reasons: list[str] = []
+        # 1c. Exclusão de agregadores/reposters conhecidos (Jobgether) e posts em espanhol puro
+        comp_low = (job.company or "").lower().strip()
+        if comp_low in ("jobgether", "mercor") or "jobgether" in comp_low:
+            return MatchResult(
+                job=job,
+                total_score=0.0,
+                content_score=0.0,
+                title_score=0.0,
+                skills_score=0.0,
+                seniority_score=0.0,
+                location_score=0.0,
+                location_bucket="excluded",
+                excluded=True,
+                exclude_reason=f"Agregador/plataforma excluída ({job.company})",
+            )
 
-        # 2. Score de Título (0 - 30) — avalia também title_core sem modificadores como "Especialista" no meio
+        if job.source == "linkedin_posts":
+            es_markers = ("¡estamos contratando", "desarrollador", "en español", "buscamos desarrollador", "experiencia en ", "postulate", "postúlate")
+            pt_markers = ("vaga ", "oportunidade", "desenvolvedor", "analista", "engenheiro", "currículo", "candidatura", "benefícios")
+            es_hits = sum(1 for m in es_markers if m in title_low or m in desc_low)
+            pt_hits = sum(1 for m in pt_markers if m in title_low or m in desc_low)
+            if es_hits >= 2 and pt_hits == 0:
+                return MatchResult(
+                    job=job,
+                    total_score=0.0,
+                    content_score=0.0,
+                    title_score=0.0,
+                    skills_score=0.0,
+                    seniority_score=0.0,
+                    location_score=0.0,
+                    location_bucket="excluded",
+                    excluded=True,
+                    exclude_reason="Post LinkedIn em espanhol (fora do foco PT/EN)",
+                )
+
+        reasons: list[str] = []
+        if job.source == "bridglabs" or "Brazil-Confirmed" in (job.raw_tags or []):
+            reasons.append("Contratação confirmada p/ Brasil (BridgLabs)")
+
+        # 2. Score de Título (0 - 18) — peso reduzido para priorizar competências/experiência real
         roles = self.profile.get("target_roles", {})
         title_variants = (title_low, title_norm, title_core)
         title_score = 0.0
         matched_tier = None
         for term in roles.get("tier_1_core", []):
             if any(_has_term(tv, term) for tv in title_variants):
-                title_score = 30.0
+                title_score = 18.0
                 matched_tier = f"Cargo core ({term})"
                 break
         if title_score == 0.0:
             for term in roles.get("tier_2_strong", []):
                 if any(_has_term(tv, term) for tv in title_variants):
-                    title_score = 25.0
+                    title_score = 15.0
                     matched_tier = f"Cargo forte ({term})"
                     break
         if title_score == 0.0:
             for term in roles.get("tier_3_adjacent", []):
                 if any(_has_term(tv, term) for tv in title_variants):
-                    title_score = 18.0
+                    title_score = 11.0
                     matched_tier = f"Cargo adjacente ({term})"
                     break
         if title_score == 0.0:
@@ -462,59 +559,65 @@ class JobMatcher:
                 "projetos", "pmo", "ambiental", "químic", "quimic",
             ):
                 if any(_has_term(tv, kw) for tv in title_variants):
-                    title_score = 12.0
+                    title_score = 8.0
                     matched_tier = f"Sinal no título ({kw})"
                     break
 
         if matched_tier:
             reasons.append(matched_tier)
 
-        # 3. Score de Skills (0 - 35) com deduplicação por conceito canônico + retorno decrescente
+        # 3. Score de Skills & Experiência (0 - 50) — protagonista do ranking (dedup por conceito + retorno decrescente)
         skills_cfg = self.profile.get("skills", {})
         matched_skills: list[str] = []
         seen_concepts: set[str] = set()
+        matched_groups: set[str] = set()
         raw_skill_pts = 0.0
 
         groups_weights = (
-            ("core_ai_automation", 3.5),
-            ("data_bi_cloud", 3.3),
-            ("chemical_process_env", 3.4),
-            ("management_business", 3.0),
+            ("core_ai_automation", 4.5),
+            ("data_bi_cloud", 4.2),
+            ("chemical_process_env", 4.3),
+            ("management_business", 3.6),
         )
         for group_name, pts in groups_weights:
             for skill in skills_cfg.get(group_name, []):
                 if _has_term(full_text, skill):
                     matched_skills.append(skill)
+                    matched_groups.add(group_name)
                     concept = SKILL_CONCEPT_MAP.get(skill.lower().strip(), skill.lower().strip())
                     if concept not in seen_concepts:
                         seen_concepts.add(concept)
                         raw_skill_pts += pts
 
+        # Bônus de sinergia quando a vaga combina 2+ pilares reais da sua experiência (ex: IA + Dados, Processos + BI)
+        if len(matched_groups) >= 2 and len(seen_concepts) >= 4:
+            raw_skill_pts += 3.0
+
         dedup_skills = list(dict.fromkeys(matched_skills))
-        if raw_skill_pts <= 20.0:
+        if raw_skill_pts <= 30.0:
             skills_score = raw_skill_pts
         else:
-            skills_score = 20.0 + (raw_skill_pts - 20.0) * 0.50
-        skills_score = min(35.0, skills_score)
+            skills_score = 30.0 + (raw_skill_pts - 30.0) * 0.55
+        skills_score = min(50.0, skills_score)
 
         # Compensação conservadora quando a descrição ainda não foi coletada vs snippet curto
         desc_len = len((job.description or "").strip())
         if desc_len < 120:
-            if title_score >= 30.0 and skills_score < 5.0:
+            if title_score >= 18.0 and skills_score < 8.0:
+                skills_score = 8.0
+                reasons.append("Descrição ausente (aguardando coleta)")
+            elif title_score >= 14.0 and skills_score < 5.0:
                 skills_score = 5.0
                 reasons.append("Descrição ausente (aguardando coleta)")
-            elif title_score >= 23.0 and skills_score < 3.0:
-                skills_score = 3.0
-                reasons.append("Descrição ausente (aguardando coleta)")
         elif desc_len < 350:
-            if title_score >= 30.0 and skills_score < 15.0:
-                skills_score = 15.0
+            if title_score >= 18.0 and skills_score < 22.0:
+                skills_score = 22.0
                 reasons.append("Descrição curta (snippet)")
-            elif title_score >= 23.0 and skills_score < 12.0:
-                skills_score = 12.0
+            elif title_score >= 14.0 and skills_score < 16.0:
+                skills_score = 16.0
                 reasons.append("Descrição curta (snippet)")
 
-        if title_score == 0.0 and skills_score < 12.0:
+        if title_score == 0.0 and skills_score < 16.0:
             return MatchResult(
                 job=job,
                 total_score=0.0,
@@ -545,13 +648,16 @@ class JobMatcher:
             reasons.append("Senioridade ideal")
         elif any(_has_term(title_low, s) or _has_term(title_norm, s) for s in sen_cfg.get("deprioritized", [])):
             seniority_score = -8.0
-            reasons.append("Senioridade abaixo do perfil")
+            reasons.append("Senioridade abaixo do perfil (Estágio/Trainee)")
         elif any(_has_term(title_low, s) or _has_term(title_norm, s) for s in sen_cfg.get("moderate_senior", [])) or is_desc_senior:
-            seniority_score = -4.0
+            seniority_score = -6.0
             reasons.append("Nível Sênior (stretch)")
+        elif any(_has_term(title_low, s) or _has_term(title_norm, s) for s in sen_cfg.get("junior_acceptable", [])):
+            seniority_score = 10.0 if ("analista" in title_low or "analyst" in title_low) else 9.0
+            reasons.append("Nível Júnior/Analista (aderente)")
         elif any(_has_term(title_low, s) or _has_term(title_norm, s) for s in sen_cfg.get("preferred", [])):
             seniority_score = 10.0
-            reasons.append("Senioridade ideal")
+            reasons.append("Senioridade ideal (Analista/Pleno)")
         elif _has_term(title_low, "associate") or _has_term(title_norm, "associate"):
             seniority_score = 8.0
             reasons.append("Senioridade aderente (Associate)")
@@ -703,16 +809,17 @@ class JobMatcher:
             gap_penalty += 11.0
             reasons.append("Banco de talentos / staffing")
 
-        # Score de conteúdo normalizado (0 - 100) já descontando gaps
+        # Score de conteúdo normalizado (0 - 100) já descontando gaps (máx: 18 título + 50 skills + 10 senioridade = 78)
         content_raw = max(0.0, title_score + skills_score + seniority_score - gap_penalty)
-        content_score = round(min(100.0, (content_raw / 75.0) * 100.0), 1)
+        content_score = round(min(100.0, (content_raw / 78.0) * 100.0), 1)
 
-        # 6. Localização & Modelo (Remoto, Estado do RJ, ou Fora do RJ se muito bom)
+        # 6. Localização & Modelo (Apenas Remoto real ou Estado do RJ; presencial fora do RJ bloqueado)
         loc_cfg = self.profile.get("location_preferences", {})
         remote_kws = loc_cfg.get("remote_keywords", [])
         rj_kws = loc_cfg.get("rj_keywords", [])
         remote_bonus = float(loc_cfg.get("remote_bonus", 12.0))
         rj_bonus = float(loc_cfg.get("rj_bonus", 11.0))
+        allow_out_of_state_onsite = bool(loc_cfg.get("allow_out_of_state_onsite", False))
         out_min = float(loc_cfg.get("out_of_state_min_content_score", 85.0))
 
         explicit_hybrid_or_onsite = (
@@ -724,10 +831,18 @@ class JobMatcher:
             any(c in title_low for c in NON_RJ_CITY_TITLE_HINTS)
             and not any(r in title_low for r in ("remoto", "remote", "home office"))
         )
+        # Se a vaga veio marcada como work_mode='remote' mas tem cidade estrangeira específica (ex: Mexico City) sem sinal de remoto/Brasil/LATAM
+        is_foreign_city_without_remote = (
+            bool(job.location)
+            and not any(_has_term(loc_low, k) for k in remote_kws)
+            and not any(_has_term(loc_low, k) for k in ("brasil", "brazil", "latam", "latin america"))
+            and not any(k in f"{title_low} {desc_low}" for k in ("remote", "remoto", "home office", "anywhere", "latam", "brazil", "brasil"))
+        )
         is_remote = (
             (not explicit_hybrid_or_onsite)
             and (not explicit_non_rj_residency)
             and (not title_mentions_other_city)
+            and (not is_foreign_city_without_remote)
             and (job.work_mode == "remote" or any(_has_term(loc_low, k) for k in remote_kws))
         )
         is_rj = any(_has_term(loc_low, k) for k in rj_kws)
@@ -748,7 +863,7 @@ class JobMatcher:
             location_bucket = "rj"
             location_score = min(15.0, rj_bonus)
             reasons.append("Estado do RJ")
-        elif is_sp_mg and content_score >= out_min and not explicit_non_rj_residency:
+        elif allow_out_of_state_onsite and is_sp_mg and content_score >= out_min and not explicit_non_rj_residency:
             location_bucket = "out_of_state_highlight"
             location_score = 3.0
             reasons.append("Destaque SP/MG (fit muito alto)")
@@ -768,7 +883,7 @@ class JobMatcher:
                 exclude_reason=(
                     "Exige residir fora do RJ"
                     if explicit_non_rj_residency
-                    else ("Fora de RJ/SP/MG (não remota)" if not is_sp_mg else "SP/MG presencial sem fit excepcional")
+                    else "Presencial/híbrido fora do RJ (foco: Remoto ou RJ)"
                 ),
             )
 
@@ -779,7 +894,7 @@ class JobMatcher:
 
         # Calibração para posts no feed do LinkedIn (diferencia recrutador direto vs página genérica de repost)
         post_bonus = 0.0
-        if job.source == "linkedin_posts" and title_score >= 12.0:
+        if job.source == "linkedin_posts" and (title_score >= 8.0 or skills_score >= 22.0):
             has_direct_email = any(str(t).startswith("email:") for t in (job.raw_tags or [])) or bool(
                 _extract_emails(job.description or "")
             )

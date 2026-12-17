@@ -84,6 +84,8 @@ STAFFING_COMPANIES = (
 STRONG_HYBRID_DESC_MARKERS = (
     "modelo híbrido",
     "modelo hibrido",
+    "modelos híbridos",
+    "modelos hibridos",
     "formato híbrido",
     "formato hibrido",
     "regime híbrido",
@@ -107,6 +109,16 @@ STRONG_ONSITE_DESC_MARKERS = (
     "atuação presencial",
     "atuacao presencial",
     "vaga presencial",
+    "local de trabalho: local",
+    "vale-transporte",
+    "vale transporte",
+    "ônibus fretado",
+    "onibus fretado",
+    "refeitório no local",
+    "refeitorio no local",
+    "refeição no local",
+    "refeicao no local",
+    "restaurante na empresa",
 )
 
 STRONG_REMOTE_DESC_MARKERS = (
@@ -158,7 +170,29 @@ def _refine_work_mode_from_description(job: Job, desc_text: str) -> None:
         return
 
     is_hybrid = any(m in desc_low for m in STRONG_HYBRID_DESC_MARKERS)
-    is_onsite = any(m in desc_low for m in STRONG_ONSITE_DESC_MARKERS)
+    is_onsite = any(m in desc_low for m in STRONG_ONSITE_DESC_MARKERS) or bool(
+        re.search(r"(?:^|[.!?:]\s+|\n)\s*presencial\s*[.!]?\s*$", desc_low.strip())
+    )
+
+    # Se a vaga veio marcada artificialmente como "Remoto (Cidade fora do RJ)" pelo filtro f_WT=2
+    # mas a descrição completa não menciona NENHUM sinal de remoto/home office, é falso positivo de remoto.
+    if not (is_hybrid or is_onsite) and len(desc_low.strip()) >= 150:
+        m_loc = re.match(r"^Remoto\s*\((.+)\)$", job.location or "", flags=re.IGNORECASE)
+        if m_loc:
+            inner_low = m_loc.group(1).strip().lower()
+            is_generic_or_rj = any(
+                ok in inner_low
+                for ok in ("brasil", "brazil", "latam", "worldwide", "anywhere", "qualquer lugar", "rio de janeiro")
+            )
+            if not is_generic_or_rj:
+                combined = f"{(job.title or '').lower()} {desc_low}"
+                any_remote_signal = any(
+                    k in combined
+                    for k in ("remoto", "remote", "home office", "homeoffice", "teletrabalho", "anywhere", "work from home", "wfh", "à distância", "a distancia")
+                )
+                if not any_remote_signal:
+                    is_onsite = True
+
     if not (is_hybrid or is_onsite):
         if job.work_mode == "unknown":
             job.work_mode = infer_work_mode(f"{job.title} {job.location} {desc_text[:500]}")

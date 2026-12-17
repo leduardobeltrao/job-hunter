@@ -41,6 +41,14 @@ TRACK_ATS_VOCAB: dict[str, list[str]] = {
         "moc", "lean six sigma", "green belt", "kaizen", "melhoria contínua", "fmea",
         "pdca", "oee", "power bi", "excel", "python", "sap", "aspen", "autocad", "crea",
     ],
+    "oil_and_gas": [
+        "engenharia química", "oil & gas", "óleo e gás", "offshore", "upstream", "downstream",
+        "python", "sql", "power bi", "azure", "databricks", "pyspark", "postgis", "aws",
+        "processos industriais", "utilidades", "água produzida", "efluentes", "osmose reversa",
+        "licenciamento ambiental", "inea", "ibama", "sgso", "anp", "nr-37", "hse", "sms",
+        "iso 9001", "iso 14001", "iso 45001", "sgi", "lean six sigma", "green belt",
+        "hazop", "pi system", "spotfire", "sap", "tir", "roi", "ia generativa", "automação",
+    ],
 }
 
 # Regras de boas práticas ATS (Gupy, Greenhouse, Ashby, Lever, Workday, LinkedIn)
@@ -96,12 +104,298 @@ PT_LEAK_MARKERS = (
     "gestão de stakeholders",
 )
 
+DELIVERY_VERBS_RE = re.compile(
+    r"\b(desenvolv\w*|implement\w*|constru\w*|arquitet\w*|automatiz\w*|cri\w*|estrutur\w*|"
+    r"projet\w*|otimiz\w*|integr\w*|implant\w*|entreg\w*|reduz\w*|aument\w*|elimin\w*|"
+    r"built|designed|implemented|deployed|automated|architected|engineered|developed|delivered|"
+    r"launched|created|optimized|reduced|increased|integrated)\b",
+    re.IGNORECASE,
+)
+
+ACTIVITY_ONLY_RE = re.compile(
+    r"\b(respons[áa]vel por|apoio em|aux[íi]lio em|participa[çc][ãa]o em|atua[çc][ãa]o em|"
+    r"acompanhamento de|suporte a|responsible for|assisted with|helped with|worked on|participated in)\b",
+    re.IGNORECASE,
+)
+
+
+def validate_pdf_readability(pdf_path: Path | None, pdf_text: str = "") -> dict[str, Any]:
+    """Valida legibilidade real do texto extraído do PDF (ordem de leitura, contato, datas e ausência de corrupção)."""
+    text = (pdf_text or "").strip()
+    pages = 0
+    if not text and pdf_path and pdf_path.exists():
+        try:
+            reader = PdfReader(str(pdf_path))
+            pages = len(reader.pages)
+            text = "\n".join((p.extract_text() or "") for p in reader.pages).strip()
+        except Exception as exc:
+            return {
+                "readable": False,
+                "pages": 0,
+                "char_count": 0,
+                "has_email": False,
+                "has_dates": False,
+                "has_corrupted_glyphs": True,
+                "section_order_ok": False,
+                "issues": [f"Falha ao extrair texto do PDF: {exc}"],
+            }
+
+    issues: list[str] = []
+    char_count = len(text)
+    has_email = bool(re.search(r"[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}", text, re.IGNORECASE))
+    has_dates = bool(re.search(r"\b20\d{2}\b", text))
+    has_corrupted = ("\ufffd" in text) or bool(re.search(r"\(cid:\d+\)", text))
+
+    text_low = text.lower()
+    exp_idx = min(
+        [i for i in (text_low.find("experiência"), text_low.find("experiencia"), text_low.find("experience")) if i >= 0],
+        default=-1,
+    )
+    edu_idx = min(
+        [i for i in (text_low.find("formação"), text_low.find("formacao"), text_low.find("education")) if i >= 0],
+        default=-1,
+    )
+    # Ordem esperada: cabeçalho no topo, experiência antes de formação (quando ambos existem)
+    section_order_ok = True
+    if char_count < 400:
+        issues.append(f"Texto extraído muito curto ({char_count} chars); risco de PDF rasterizado ou fonte bloqueada.")
+    if not has_email:
+        issues.append("E-mail de contato não encontrado no texto extraído do PDF.")
+    if not has_dates:
+        issues.append("Nenhuma data (ano) encontrada no texto extraído do PDF.")
+    if has_corrupted:
+        issues.append("Caracteres corrompidos/CID detectados na extração do PDF.")
+    if exp_idx >= 0 and edu_idx >= 0 and edu_idx < exp_idx:
+        # Só alerta se formação aparecer antes de experiência em perfil experiente
+        section_order_ok = False
+        issues.append("Ordem de leitura incomum: Formação aparece antes de Experiência no texto extraído.")
+
+    readable = (char_count >= 400) and has_email and has_dates and not has_corrupted
+    return {
+        "readable": readable,
+        "pages": pages,
+        "char_count": char_count,
+        "has_email": has_email,
+        "has_dates": has_dates,
+        "has_corrupted_glyphs": has_corrupted,
+        "section_order_ok": section_order_ok,
+        "issues": issues,
+    }
+
+
+def audit_bullets_activity_vs_effect(html_text: str) -> dict[str, Any]:
+    """Classifica bullets pela matriz Atividade -> Entrega -> Efeito."""
+    raw_bullets = re.findall(r"<li>(.*?)</li>", html_text or "", flags=re.DOTALL | re.IGNORECASE)
+    effect_count = 0
+    delivery_count = 0
+    activity_only: list[str] = []
+
+    for raw in raw_bullets:
+        clean = re.sub(r"<[^>]+>", "", raw).strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        has_metric = bool(re.search(r"\d+(?:[.,]\d+)?\s*(?:%|h|x|k|m|mil|anos|meses|\+)|r\$|us\$|\b\d{2,}\b", low))
+        if has_metric:
+            effect_count += 1
+        elif DELIVERY_VERBS_RE.search(clean) and not ACTIVITY_ONLY_RE.search(clean):
+            delivery_count += 1
+        else:
+            activity_only.append(clean[:120])
+
+    total = len(raw_bullets)
+    effect_pct = round((effect_count / total) * 100.0, 1) if total else 0.0
+    delivery_or_effect_pct = round(((effect_count + delivery_count) / total) * 100.0, 1) if total else 0.0
+    return {
+        "total_bullets": total,
+        "effect_count": effect_count,
+        "delivery_count": delivery_count,
+        "activity_only_count": len(activity_only),
+        "effect_pct": effect_pct,
+        "delivery_or_effect_pct": delivery_or_effect_pct,
+        "activity_only_samples": activity_only[:3],
+    }
+
 
 def _has_kw(text: str, term: str) -> bool:
     t = (term or "").lower().strip()
     if not t:
         return False
     return re.search(rf"(?<![a-zà-ÿ0-9]){re.escape(t)}(?![a-zà-ÿ0-9])", text) is not None
+
+
+def extract_job_keywords(title: str, description: str, track: str, max_keywords: int = 16) -> list[str]:
+    """Extrai keywords ATS reais presentes no título e na descrição de uma vaga específica."""
+    title_low = (title or "").lower()
+    desc_low = (description or "").lower()
+    full_low = f"{title_low} {desc_low}"
+
+    # Vocabulário priorizado: trilha principal primeiro, depois demais trilhas
+    seen: set[str] = set()
+    vocab: list[str] = []
+    for kw in TRACK_ATS_VOCAB.get(track, []):
+        k = kw.lower().strip()
+        if k not in seen:
+            seen.add(k)
+            vocab.append(k)
+    for tr, kws in TRACK_ATS_VOCAB.items():
+        if tr == track:
+            continue
+        for kw in kws:
+            k = kw.lower().strip()
+            if k not in seen:
+                seen.add(k)
+                vocab.append(k)
+
+    scored: list[tuple[int, int, str]] = []
+    for kw in vocab:
+        in_title = 1 if _has_kw(title_low, kw) else 0
+        hits = len(re.findall(rf"(?<![a-zà-ÿ0-9]){re.escape(kw)}(?![a-zà-ÿ0-9])", full_low))
+        if hits > 0:
+            scored.append((in_title, hits, kw))
+
+    scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
+    return [kw for _, _, kw in scored[:max_keywords]]
+
+
+def score_resume_for_job(
+    html_text: str,
+    pdf_path: Path | None,
+    job: dict[str, Any],
+    track: str,
+    lang: str,
+) -> dict[str, Any]:
+    """Avalia deterministicamente um CV gerado contra uma vaga específica (0-100)."""
+    pages = 0
+    pdf_text = ""
+    if pdf_path and pdf_path.exists():
+        try:
+            reader = PdfReader(str(pdf_path))
+            pages = len(reader.pages)
+            pdf_text = "\n".join((p.extract_text() or "") for p in reader.pages)
+        except Exception:
+            pass
+
+    # Fallback para texto limpo do HTML caso o PDF não tenha sido renderizado
+    plain_text = pdf_text.strip() or re.sub(r"<[^>]+>", " ", html_text)
+    text_low = plain_text.lower()
+
+    jd_keywords = extract_job_keywords(
+        job.get("title") or "",
+        job.get("description") or "",
+        track,
+        max_keywords=16,
+    )
+    covered = [kw for kw in jd_keywords if _has_kw(text_low, kw)]
+    missing = [kw for kw in jd_keywords if not _has_kw(text_low, kw)]
+    coverage_pct = round((len(covered) / len(jd_keywords)) * 100.0, 1) if jd_keywords else 100.0
+
+    bullets = re.findall(r"<li>(.*?)</li>", html_text, flags=re.DOTALL | re.IGNORECASE)
+    metric_bullets = sum(
+        1
+        for b in bullets
+        if re.search(r"\d+(?:[.,]\d+)?\s*(?:%|h|x|k|m|mil|anos|meses|\+)|r\$|us\$|\b\d{2,}\b", b.lower())
+    )
+    metrics_pct = round((metric_bullets / len(bullets)) * 100.0, 1) if bullets else 0.0
+
+    skill_rows = re.findall(r"<span class=\"skill-label\">.*?</span>\s*(.*?)</div>", html_text, flags=re.DOTALL)
+    all_skills: list[str] = []
+    for row in skill_rows:
+        for item in row.split(","):
+            clean = item.strip().lower()
+            if clean:
+                all_skills.append(clean)
+    dup_skills = [s for s, c in Counter(all_skills).items() if c > 1]
+
+    pt_leaks = [m for m in PT_LEAK_MARKERS if m in text_low] if lang == "en" else []
+
+    one_page_ok = (pages == 1) if pages > 0 else True
+    pdf_readability = (
+        validate_pdf_readability(pdf_path, pdf_text=pdf_text)
+        if (pdf_path and pdf_path.exists())
+        else {
+            "readable": True,
+            "pages": pages,
+            "char_count": len(plain_text),
+            "has_email": "@" in plain_text,
+            "has_dates": bool(re.search(r"\b20\d{2}\b", plain_text)),
+            "has_corrupted_glyphs": False,
+            "section_order_ok": True,
+            "issues": [],
+        }
+    )
+    bullet_matrix = audit_bullets_activity_vs_effect(html_text)
+
+    checks = {
+        "single_column": True,
+        "one_page_fit": one_page_ok,
+        "pdf_readable": bool(pdf_readability["readable"]),
+        "quantified_bullets": metrics_pct >= 60.0,
+        "no_duplicate_skills": len(dup_skills) == 0,
+        "language_purity": len(pt_leaks) == 0,
+        "jd_keyword_coverage": coverage_pct >= 60.0,
+    }
+
+    # Nota 1: Qualidade do Documento (0-100) — independente da vaga específica
+    doc_quality = 0.0
+    doc_quality += 15.0 if checks["single_column"] else 0.0
+    doc_quality += 20.0 if one_page_ok else (8.0 if pages == 2 else 0.0)
+    doc_quality += 15.0 if checks["pdf_readable"] else 0.0
+    doc_quality += min(25.0, (metrics_pct / 60.0) * 20.0 + (bullet_matrix["delivery_or_effect_pct"] / 100.0) * 5.0)
+    doc_quality += 10.0 if checks["no_duplicate_skills"] else max(0.0, 10.0 - len(dup_skills) * 4.0)
+    doc_quality += 15.0 if checks["language_purity"] else 0.0
+    doc_quality_score = round(min(100.0, doc_quality), 1)
+
+    # Nota 2: Compatibilidade com a Vaga (0-100)
+    job_fit_score = round(min(100.0, (coverage_pct / 75.0) * 100.0), 1) if jd_keywords else 100.0
+
+    # Score ATS combinado (mantém compatibilidade retroativa)
+    score = round(min(100.0, doc_quality_score * 0.72 + job_fit_score * 0.28), 1)
+
+    recommendations: list[str] = []
+    if pages > 1:
+        recommendations.append(f"PDF gerou {pages} páginas; compactar bullets/projetos para fechar em 1 página A4.")
+    for pdf_issue in pdf_readability.get("issues", []):
+        recommendations.append(f"[PDF] {pdf_issue}")
+    if missing:
+        recommendations.append(f"Keywords da vaga ausentes no CV: {', '.join(missing[:8])}.")
+    if metrics_pct < 60.0:
+        recommendations.append(f"Densidade de métricas em {metrics_pct:.0f}% (meta >= 60%).")
+    if bullet_matrix["activity_only_count"] > 0:
+        recommendations.append(
+            f"{bullet_matrix['activity_only_count']} bullet(s) descrevem apenas atividade/cargo; reformule com entrega concreta ou escopo/efeito verificável."
+        )
+    if dup_skills:
+        recommendations.append(f"Skills duplicadas: {', '.join(dup_skills)}.")
+    if pt_leaks:
+        recommendations.append(f"Vazamento de português no CV EN: {', '.join(pt_leaks)}.")
+
+    passed = (
+        score >= 85.0
+        and one_page_ok
+        and checks["pdf_readable"]
+        and len(pt_leaks) == 0
+        and len(dup_skills) == 0
+    )
+
+    return {
+        "ats_score": score,
+        "doc_quality_score": doc_quality_score,
+        "job_fit_score": job_fit_score,
+        "passed": passed,
+        "pages": pages,
+        "pdf_readability": pdf_readability,
+        "bullet_matrix": bullet_matrix,
+        "jd_keywords": jd_keywords,
+        "covered_keywords": covered,
+        "missing_keywords": missing,
+        "jd_coverage_pct": coverage_pct,
+        "metrics_pct": metrics_pct,
+        "duplicate_skills": dup_skills,
+        "pt_leaks": pt_leaks,
+        "checks": checks,
+        "recommendations": recommendations,
+    }
 
 
 def _extract_market_keywords(jobs: list[dict[str, Any]], track: str) -> list[dict[str, Any]]:
@@ -134,6 +428,32 @@ def _extract_market_keywords(jobs: list[dict[str, Any]], track: str) -> list[dic
     ]
 
 
+def build_market_skills_radar(
+    jobs: list[dict[str, Any]],
+    master: dict[str, Any] | None = None,
+    track: str = "ai_agents",
+) -> dict[str, Any]:
+    """Gera radar das skills mais pedidas nas vagas reais do banco vs. o que já consta no perfil."""
+    market_kws = _extract_market_keywords(jobs, track)
+    master_blob = json.dumps(master or {}, ensure_ascii=False).lower()
+
+    present: list[dict[str, Any]] = []
+    missing: list[dict[str, Any]] = []
+    for item in market_kws:
+        kw = item["keyword"]
+        if _has_kw(master_blob, kw):
+            present.append({**item, "in_profile": True})
+        else:
+            missing.append({**item, "in_profile": False})
+
+    return {
+        "track": track,
+        "sample_jobs": market_kws[0]["sample_jobs"] if market_kws else 0,
+        "present_in_profile": present,
+        "missing_from_profile": missing,
+    }
+
+
 def _audit_track(
     master: dict[str, Any],
     jobs: list[dict[str, Any]],
@@ -150,14 +470,15 @@ def _audit_track(
             "ai_agents": "AI Engineer - Agents & LLMs",
             "data_analytics_pm": "Analytics Engineer & Data Project Manager",
             "chemical_process_env": "Engenheiro Químico - Processos e Meio Ambiente",
+            "oil_and_gas": "Especialista em Dados, Processos & Transformação Digital (Óleo & Gás)",
         }[track],
         "company": "_ATS_AUDIT_",
-        "location": "Remoto" if track != "chemical_process_env" else "Rio de Janeiro, RJ",
+        "location": "Remoto" if track not in ("chemical_process_env", "oil_and_gas") else "Rio de Janeiro, RJ",
         "country": "Internacional" if lang == "en" else "Brasil",
         "description": " ".join(top_market_terms),
     }
 
-    kit = generate_tailored_kit(sample_job, force_lang=lang, force_track=track)
+    kit = generate_tailored_kit(sample_job, force_lang=lang, force_track=track, run_ats_loop=False)
     html_path = Path(kit["html_path"])
     pdf_path = Path(kit["pdf_path"])
     html_text = html_path.read_text(encoding="utf-8", errors="ignore")

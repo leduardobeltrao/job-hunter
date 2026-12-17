@@ -12,10 +12,13 @@ from .collectors import (
     AdzunaCollector,
     ApifyLinkedInJobsCollector,
     AshbyCollector,
+    BridgLabsCollector,
+    FirecrawlAlexandriaCollector,
     GoogleJobsCollector,
     GreenhouseCollector,
     GupyCollector,
     HimalayasCollector,
+    InHireCollector,
     LeverCollector,
     LinkedInCollector,
     LinkedInPostsCollector,
@@ -23,6 +26,7 @@ from .collectors import (
     RemotiveCollector,
     SmartRecruitersCollector,
     VagasComCollector,
+    WorkdayCollector,
 )
 from .collectors.base import (
     extract_linkedin_job_id,
@@ -161,6 +165,8 @@ def run_hunt(open_browser: bool = True, notify: bool = True) -> dict[str, Any]:
         ApifyLinkedInJobsCollector(),
         LinkedInPostsCollector(),
         linkedin_collector,
+        InHireCollector(),
+        WorkdayCollector(),
         GupyCollector(),
         GoogleJobsCollector(),
         AdzunaCollector(),
@@ -172,6 +178,8 @@ def run_hunt(open_browser: bool = True, notify: bool = True) -> dict[str, Any]:
         HimalayasCollector(),
         GreenhouseCollector(),
         LeverCollector(),
+        BridgLabsCollector(),
+        FirecrawlAlexandriaCollector(),
     ]
 
     all_jobs: list[Job] = []
@@ -268,9 +276,12 @@ def run_hunt(open_browser: bool = True, notify: bool = True) -> dict[str, Any]:
             )
             print(f"[OK]  LinkedIn descrições: {enrich_stats['enriched']}/{enrich_stats['attempted']} enriquecidas.")
 
+    finalized_keys = db.get_finalized_canonical_keys()
     scored = []
     excluded_keys: set[str] = set()
     for job in unique_jobs.values():
+        if make_canonical_key(job.company, job.title) in finalized_keys:
+            continue
         res = matcher.score_job(job)
         if res.excluded:
             if len((job.description or "").strip()) >= 200:
@@ -294,13 +305,44 @@ def run_hunt(open_browser: bool = True, notify: bool = True) -> dict[str, Any]:
             f"e {cleaned['low_score']} abaixo de {min_score:.0f}% removidas."
         )
 
+    closed_keys: set[str] = set()
+    for row in db.get_recent_jobs(limit=500, min_score=0.0):
+        if row.get("status") in ("applied", "rejected"):
+            ckey = str(row.get("canonical_key") or "") or make_canonical_key(
+                str(row.get("company") or ""), str(row.get("title") or "")
+            )
+            if ckey:
+                closed_keys.add(ckey)
+
     report_items: list[dict[str, Any]] = []
     new_jobs_count = 0
+    seen_report_keys: set[str] = set()
     for match in top_matches:
         is_new = db.upsert_match(match)
         if is_new:
             new_jobs_count += 1
+        ckey = make_canonical_key(match.job.company, match.job.title)
+        if ckey in closed_keys or ckey in seen_report_keys:
+            continue
+        seen_report_keys.add(ckey)
         report_items.append({"match": match, "is_new": is_new})
+
+    # Mantém no relatório vagas de dias anteriores com fit >= 75% que ainda não foram candidatadas nem descartadas
+    carryover_min_score = float(sources_cfg.get("carryover_min_score", 75.0))
+    carryover_count = 0
+    for row in db.get_recent_jobs(limit=max_report * 2, min_score=carryover_min_score):
+        if row.get("status") in ("applied", "rejected"):
+            continue
+        if float(row.get("total_score") or 0.0) < carryover_min_score:
+            continue
+        ckey = str(row.get("canonical_key") or "") or make_canonical_key(
+            str(row.get("company") or ""), str(row.get("title") or "")
+        )
+        if ckey in seen_report_keys or ckey in closed_keys:
+            continue
+        seen_report_keys.add(ckey)
+        report_items.append({"match": _row_to_match_result(row), "is_new": False})
+        carryover_count += 1
 
     # Ordena colocando novas com alto fit em destaque, mantendo score como critério principal
     report_items.sort(key=lambda it: (it["match"].total_score, 1 if it["is_new"] else 0), reverse=True)
@@ -325,6 +367,7 @@ def run_hunt(open_browser: bool = True, notify: bool = True) -> dict[str, Any]:
     print(f"Vagas analisadas : {len(unique_jobs)}")
     print(f"Aprovadas (>={min_score:.0f}%) : {len(scored)}")
     print(f"Novas hoje       : {new_jobs_count}")
+    print(f"Mantidas (>={carryover_min_score:.0f}%): {carryover_count}")
     print(f"Relatório HTML   : {report_path}")
 
     if notify:

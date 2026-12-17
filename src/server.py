@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
+import sqlite3
+import socket
 import subprocess
 import sys
 import threading
@@ -17,13 +20,34 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from .applier import build_form_answers
+from .auto_applier import (
+    APPLIES_DIR,
+    _match_deterministic_value,
+    _resolve_fields_with_llm,
+    build_campaign_queue,
+    detect_ats,
+    get_campaign_metrics,
+    list_apply_attempts,
+    load_candidate_profile,
+    prepare_campaign_kits,
+    run_auto_apply,
+)
 from .ats_optimizer import load_latest_audit, run_ats_audit
+from .market_intel import estimate_salary_benchmark, get_market_intelligence
 from .collectors.linkedin_posts import _extract_emails, extract_post_apply_urls
 from .db import JobDatabase
 from .email_tracker import get_funnel_stats, list_applications, sync_applied_from_jobs, update_application_stage
+from .hiring_manager_finder import find_hiring_managers
 from .interview_prep import generate_for_application_id
+from .lusga_hunter import (
+    build_telegram_digest,
+    list_lusga_jobs,
+    run_lusga_hunt,
+    send_telegram_digest,
+    update_lusga_status,
+)
 from .main import run_hunt
-from .resume_tailor import _find_chrome, generate_tailored_kit
+from .resume_tailor import _find_chrome, detect_language, detect_track, generate_tailored_kit
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -37,6 +61,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 db = JobDatabase(BASE_DIR / "data" / "jobs.db")
+
+
+class CampaignPrepareRequest(BaseModel):
+    track: str = "ai_agents"
+    min_score: float = 65.0
+    limit: int = 8
 
 
 class StatusUpdate(BaseModel):
@@ -79,6 +109,29 @@ class ManualJobRequest(BaseModel):
 class ApplicationStageUpdate(BaseModel):
     stage: str
     notes: str | None = None
+
+
+class AutoApplyRequest(BaseModel):
+    dry_run: bool = True
+    force: bool = False
+
+
+class ExtensionPlanRequest(BaseModel):
+    url: str = ""
+    title: str = ""
+    page_text: str = ""
+    fields: list[dict[str, Any]] = []
+
+
+class ExtensionMarkAppliedRequest(BaseModel):
+    url: str = ""
+    title: str = ""
+    job_id: int | None = None
+
+
+class HiringManagerRequest(BaseModel):
+    force_refresh: bool = False
+    limit: int = 8
 
 
 PANEL_HTML = """<!DOCTYPE html>
@@ -225,6 +278,7 @@ PANEL_HTML = """<!DOCTYPE html>
         <div class="sub">Luiz Eduardo Beltrão · Gere currículos PDF sob medida + DM de abordagem em 1 clique</div>
       </div>
       <div class="header-actions">
+        <button class="btn" id="campaignBtn" onclick="openCampaignModal()">🚀 Campanha IA &amp; Radar</button>
         <button class="btn" id="atsBtn" onclick="openAtsModal()">🧪 Auditoria ATS (Agente 4)</button>
         <button class="btn btn-primary" onclick="openManualModal()">+ Colar Vaga Avulsa</button>
         <button class="btn" id="huntBtn" onclick="triggerHunt()">🔄 Rodar Busca Agora</button>
@@ -244,6 +298,7 @@ PANEL_HTML = """<!DOCTYPE html>
       <button class="tab" data-tab="tailored" onclick="setTab('tailored', this)">Currículo Gerado</button>
       <button class="tab" data-tab="applied" onclick="setTab('applied', this)">Candidatadas & Feedback</button>
       <button class="tab" data-tab="funnel" onclick="setTab('funnel', this)">📊 Funil Outlook & Retornos</button>
+      <button class="tab" data-tab="lusga" onclick="setTab('lusga', this)">🎯 Vagas - Lusga</button>
       <button class="tab" data-tab="rejected" onclick="setTab('rejected', this)">Descartadas</button>
     </div>
 
@@ -281,13 +336,16 @@ PANEL_HTML = """<!DOCTYPE html>
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin:14px 0;">
         <a class="btn btn-primary" id="kitPdfLink" href="#" target="_blank">📄 Abrir Currículo PDF</a>
         <button class="btn btn-green" id="kitApplyBtn" onclick="launchAssist(currentKitJobId)">🚀 Pré-preencher Candidatura</button>
+        <button class="btn btn-primary" id="kitAutoApplyBtn" onclick="runAutoApply(currentKitJobId, true)">🤖 Auto-Aplicar (Dry-Run)</button>
         <button class="btn btn-green" onclick="markAppliedAndCloseKit()">✅ Me cadastrei na vaga</button>
         <a class="btn" id="kitJobLink" href="#" target="_blank">🔗 Abrir Página da Vaga</a>
+        <button class="btn" onclick="openHiringManagerModal(currentKitJobId)">🎯 Achar Hiring Manager</button>
         <button class="btn" id="kitRegenEn" onclick="regenKit({lang:'en'})">🇺🇸 Inglês</button>
         <button class="btn" id="kitRegenPt" onclick="regenKit({lang:'pt'})">🇧🇷 Português</button>
         <button class="btn" onclick="regenKit({track:'ai_agents'})">🤖 Trilha IA</button>
         <button class="btn" onclick="regenKit({track:'data_analytics_pm'})">📊 Trilha Dados/PM</button>
         <button class="btn" onclick="regenKit({track:'chemical_process_env'})">🧪 Trilha Eng. Química</button>
+        <button class="btn" onclick="regenKit({track:'oil_and_gas'})">🛢️ Trilha O&G</button>
       </div>
       <label>Mensagem pronta para enviar ao recrutador / gestor no LinkedIn:</label>
       <div class="dm-box" id="kitDm"></div>
@@ -351,6 +409,31 @@ PANEL_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- Modal Campanha IA & Radar de Mercado -->
+  <div class="modal-backdrop" id="campaignModal">
+    <div class="modal" style="max-width:860px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
+        <h2 style="margin:0;">🚀 Campanha IA em Lote &amp; Radar de Mercado</h2>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <select id="campaignTrackSel" onchange="loadCampaignIntel()" style="background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:8px;padding:6px 10px;">
+            <option value="ai_agents">Trilha: AI Agents &amp; LLMs</option>
+            <option value="data_analytics_pm">Trilha: Dados &amp; Analytics</option>
+            <option value="oil_and_gas">Trilha: Óleo &amp; Gás</option>
+            <option value="chemical_process_env">Trilha: Eng. Química &amp; Processos</option>
+            <option value="all">Todas as Trilhas</option>
+          </select>
+          <button class="btn btn-primary" id="prepKitsBtn" onclick="runPrepareCampaignKits()">⚡ Gerar Kits ATS (Top 8)</button>
+          <button class="btn" id="launchQueueBtn" style="background:#065f46;border-color:#10b981;color:#ecfdf5;" onclick="launchCampaignQueue()">🚀 Disparar Fila (Top 10)</button>
+        </div>
+      </div>
+      <div class="sub" style="margin-bottom:14px;">Funil de conversão da campanha, radar de skills mais pedidas nas vagas reais vs. seu perfil e fila priorizada (Human-in-the-Loop).</div>
+      <div id="campaignBody">Carregando inteligência de mercado...</div>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+        <button class="btn" onclick="closeModal('campaignModal')">Fechar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Agente 4 - Auditoria ATS -->
   <div class="modal-backdrop" id="atsModal">
     <div class="modal" style="max-width:780px;">
@@ -400,11 +483,31 @@ PANEL_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- Modal Hiring Managers (Firecrawl Alexandria) -->
+  <div class="modal-backdrop" id="hmModal">
+    <div class="modal" style="max-width:780px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;">
+        <h2 style="margin:0;" id="hmTitle">🎯 Hiring Managers &amp; Recrutadores</h2>
+        <div style="display:flex;gap:8px;">
+          <button class="btn" id="hmRefreshBtn" onclick="openHiringManagerModal(currentHmJobId, true)">🔄 Atualizar</button>
+          <button class="btn" onclick="closeModal('hmModal')" title="Fechar (Esc)">✕ Fechar</button>
+        </div>
+      </div>
+      <div class="sub" id="hmMeta" style="margin-bottom:12px;">Busca sob demanda via Firecrawl Alexandria (Directory · com cache local de 14 dias).</div>
+      <div id="hmBody" style="max-height:60vh;overflow-y:auto;">Carregando...</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;flex-wrap:wrap;">
+        <a class="btn" id="hmLinkedinFallback" href="#" target="_blank" rel="noopener">🔍 Abrir busca manual no LinkedIn</a>
+        <button class="btn" onclick="closeModal('hmModal')">Fechar</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
     let allJobs = [];
     let allApplications = [];
+    let lusgaJobs = [];
     let funnelStats = null;
     let currentTab = 'active';
     let currentKitJobId = null;
@@ -440,15 +543,19 @@ PANEL_HTML = """<!DOCTYPE html>
     }
 
     async function loadJobs() {
-      const [resJobs, resApps] = await Promise.all([
+      const [resJobs, resApps, resLusga] = await Promise.all([
         fetch('/api/jobs'),
-        fetch('/api/applications')
+        fetch('/api/applications'),
+        fetch('/api/lusga/jobs')
       ]);
       allJobs = await resJobs.json();
       if (resApps.ok) {
         const d = await resApps.json();
         allApplications = d.applications || [];
         funnelStats = d.stats || null;
+      }
+      if (resLusga.ok) {
+        lusgaJobs = await resLusga.json();
       }
       updateKpis();
       render();
@@ -470,7 +577,7 @@ PANEL_HTML = """<!DOCTYPE html>
       document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
       el.classList.add('active');
       document.getElementById('stageSel').style.display = tab === 'applied' ? '' : 'none';
-      document.getElementById('bucketSel').style.display = tab === 'funnel' ? 'none' : '';
+      document.getElementById('bucketSel').style.display = (tab === 'funnel' || tab === 'lusga') ? 'none' : '';
       render();
     }
 
@@ -585,9 +692,114 @@ PANEL_HTML = """<!DOCTYPE html>
       showToast('Dossiê copiado!');
     }
 
+    function renderLusga() {
+      const list = document.getElementById('jobList');
+      const q = (document.getElementById('qInput').value || '').toLowerCase().trim();
+      const activeCount = lusgaJobs.filter(j => j.status === 'new').length;
+      const sentCount = lusgaJobs.filter(j => j.status === 'sent').length;
+
+      const headerCard = `
+        <div class="card" style="border-color:rgba(16,185,129,0.45);">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+            <div>
+              <strong>🎯 Vagas - Lusga (Lucas de Souza Costa · Data Science / ML Jr · 100% Remoto)</strong>
+              <div class="sub">Eng. Mecânico UERJ · Python, Pandas, NumPy, Scikit-Learn, SQL, Power BI, n8n, Manutenção Preditiva · ${activeCount} novas · ${sentCount} enviadas</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-primary" id="lusgaHuntBtn" onclick="runLusgaHunt()">🔄 Buscar Vagas pro Lusga</button>
+              <button class="btn btn-green" onclick="copyLusgaDigest()">📋 Copiar p/ Telegram / WhatsApp</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const filtered = lusgaJobs.filter(j => {
+        if (j.status === 'rejected') return false;
+        if (!q) return true;
+        return `${j.title} ${j.company} ${j.location} ${j.matched_skills || ''}`.toLowerCase().includes(q);
+      });
+
+      const cards = filtered.map(j => {
+        const skills = (() => { try { return JSON.parse(j.matched_skills || '[]'); } catch { return []; } })();
+        const reasons = (() => { try { return JSON.parse(j.reasons || '[]'); } catch { return []; } })();
+        const sentBadge = j.status === 'sent' ? '<span class="badge applied">📨 Enviada pro Lusga</span>' : '';
+        return `
+          <article class="card">
+            <div class="card-top">
+              <div>
+                <a class="job-title" href="${escapeHtml(j.url)}" target="_blank" rel="noopener">${escapeHtml(j.title)}</a>
+                <div class="meta"><strong>${escapeHtml(j.company)}</strong> · ${escapeHtml(j.location || 'Remoto')} ${j.published_at ? '· 📅 ' + escapeHtml(j.published_at) : ''}</div>
+              </div>
+              <div class="score ${j.total_score >= 70 ? 'high' : ''}">${Math.round(j.total_score)}% fit</div>
+            </div>
+            <div class="badges">
+              ${sentBadge}
+              <span class="badge remote">100% Remoto</span>
+              <span class="badge">${escapeHtml(j.source)}</span>
+              ${skills.slice(0, 6).map(s => `<span class="badge">${escapeHtml(s)}</span>`).join('')}
+            </div>
+            ${reasons.length ? `<div class="meta" style="margin-top:6px;font-size:0.8rem;">${escapeHtml(reasons.join(' · '))}</div>` : ''}
+            <div class="card-actions">
+              <div class="left-btns">
+                ${j.status !== 'sent'
+                  ? `<button class="btn btn-green" onclick="setLusgaStatus(${j.id}, 'sent')">📨 Marcar como enviada</button>`
+                  : `<button class="btn" onclick="setLusgaStatus(${j.id}, 'new')">↩️ Voltar p/ nova</button>`}
+                <button class="btn btn-red" onclick="setLusgaStatus(${j.id}, 'rejected')">❌ Descartar</button>
+              </div>
+              <div class="right-btns">
+                <a class="btn" href="${escapeHtml(j.url)}" target="_blank" rel="noopener">Abrir vaga →</a>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      list.innerHTML = headerCard + (cards || '<div class="card" style="text-align:center;color:var(--muted)">Nenhuma vaga carregada ainda. Clique em "🔄 Buscar Vagas pro Lusga" acima.</div>');
+    }
+
+    async function runLusgaHunt() {
+      const btn = document.getElementById('lusgaHuntBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Buscando vagas remotas...'; }
+      showToast('Buscando vagas 100% remotas de DS/ML Jr pro Lusga...');
+      try {
+        const res = await fetch('/api/lusga/hunt', { method: 'POST' });
+        if (res.ok) {
+          const d = await res.json();
+          showToast(`🎯 Lusga: ${d.approved} aprovadas (${d.new} novas)!`);
+          await loadJobs();
+        } else {
+          showToast('Erro ao buscar vagas pro Lusga.');
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 Buscar Vagas pro Lusga'; }
+      }
+    }
+
+    async function setLusgaStatus(jobId, status) {
+      await fetch(`/api/lusga/jobs/${jobId}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status })
+      });
+      showToast(status === 'sent' ? '📨 Marcada como enviada pro Lusga!' : status === 'rejected' ? 'Vaga descartada.' : 'Vaga restaurada.');
+      await loadJobs();
+    }
+
+    async function copyLusgaDigest() {
+      const res = await fetch('/api/lusga/telegram-digest');
+      if (!res.ok) { showToast('Erro ao gerar digest.'); return; }
+      const d = await res.json();
+      await navigator.clipboard.writeText(d.text || '');
+      showToast(`📋 Digest com ${d.count} vagas copiado (pronto p/ Telegram/WhatsApp)!`);
+    }
+
     function render() {
       if (currentTab === 'funnel') {
         renderFunnel();
+        return;
+      }
+      if (currentTab === 'lusga') {
+        renderLusga();
         return;
       }
       const q = (document.getElementById('qInput').value || '').toLowerCase().trim();
@@ -647,7 +859,7 @@ PANEL_HTML = """<!DOCTYPE html>
             <div class="card-top">
               <div>
                 <a class="job-title" href="${escapeHtml(targetUrl)}" target="_blank" rel="noopener">${escapeHtml(j.title)}</a>
-                <div class="meta"><strong>${escapeHtml(j.company)}</strong> · ${escapeHtml(j.location || '')} ${j.published_at ? '· 📅 ' + escapeHtml(j.published_at) : ''} ${j.salary ? '· <span style="color:#34d399">' + escapeHtml(j.salary) + '</span>' : ''}</div>
+                <div class="meta"><strong>${escapeHtml(j.company)}</strong> · ${escapeHtml(j.location || '')} ${j.published_at ? '· 📅 ' + escapeHtml(j.published_at) : ''} ${j.salary ? '· <span style="color:#34d399">' + escapeHtml(j.salary) + '</span>' : (j.salary_benchmark ? '· <span style="color:#93c5fd" title="Estimativa de mercado (CAGED/Robert Half/USD)">💰 ' + escapeHtml(j.salary_benchmark.display) + '</span>' : '')}</div>
               </div>
               <div class="score ${j.total_score >= 75 ? 'high' : ''}">${Math.round(j.total_score)}% fit</div>
             </div>
@@ -668,8 +880,10 @@ PANEL_HTML = """<!DOCTYPE html>
                   : `<button class="btn btn-primary" onclick="openFeedbackModal(${j.id})">📝 Feedback / Etapa</button>`}
                 <button class="btn ${j.status === 'applied' ? '' : 'btn-primary'}" onclick="tailorJob(${j.id})">📄 ${j.tailored_resume_path ? 'Ver Currículo + Kit' : 'Gerar Currículo + DM'}</button>
                 <button class="btn" onclick="openQaModal(${j.id})">💬 Pergunta</button>
-                <a class="btn" href="https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent('(Recruiter OR "Talent Acquisition" OR Head OR Manager) ' + (j.company || '').replace(/\s*\(Post LinkedIn\)/i, ''))}" target="_blank" rel="noopener">🔍 Recrutador</a>
+                <button class="btn" onclick="openHiringManagerModal(${j.id})">🎯 Hiring Manager</button>
+                <a class="btn" href="https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent('(Recruiter OR "Talent Acquisition" OR Head OR Manager) ' + (j.company || '').replace(/\\s*\\(Post LinkedIn\\)/i, ''))}" target="_blank" rel="noopener">🔍 Recrutador</a>
                 ${j.status !== 'applied' ? `<button class="btn" onclick="launchAssist(${j.id})">🚀 Pré-preencher</button>` : ''}
+                ${j.status !== 'applied' && ['greenhouse','lever','ashby','smartrecruiters'].includes((j.source || '').toLowerCase()) ? `<button class="btn btn-primary" onclick="runAutoApply(${j.id}, true)">🤖 Auto-Aplicar</button>` : ''}
                 ${j.direct_email ? `<button class="btn" onclick="copyText('${escapeHtml(j.direct_email)}', 'E-mail copiado!')">✉️ Copiar e-mail</button>` : ''}
                 ${j.tailored_resume_path ? `<a class="btn" href="/api/jobs/${j.id}/pdf" target="_blank">Abrir PDF</a>` : ''}
                 ${j.status !== 'rejected' ? `<button class="btn btn-red" onclick="setStatus(${j.id}, 'rejected')">❌ Descartar</button>` : `<button class="btn" onclick="setStatus(${j.id}, 'new')">↩️ Restaurar</button>`}
@@ -773,6 +987,81 @@ PANEL_HTML = """<!DOCTYPE html>
       }
     }
 
+    let currentHmJobId = null;
+    let currentHmContacts = [];
+    async function openHiringManagerModal(jobId, forceRefresh = false) {
+      if (!jobId) return;
+      currentHmJobId = jobId;
+      currentHmContacts = [];
+      const job = allJobs.find(x => x.id === jobId);
+      document.getElementById('hmTitle').textContent = `🎯 Hiring Managers — ${job ? job.company : ''}`;
+      document.getElementById('hmMeta').textContent = job ? `${job.title} · Consultando Firecrawl Alexandria...` : 'Consultando...';
+      document.getElementById('hmBody').innerHTML = '<div class="sub">⏳ Buscando gestores e recrutadores...</div>';
+      document.getElementById('hmModal').classList.add('open');
+      const refreshBtn = document.getElementById('hmRefreshBtn');
+      if (refreshBtn) refreshBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/jobs/${jobId}/hiring-managers`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force_refresh: forceRefresh, limit: 8 })
+        });
+        const data = await res.json();
+        if (data.linkedin_search_url) {
+          document.getElementById('hmLinkedinFallback').href = data.linkedin_search_url;
+        }
+        if (!res.ok || !data.ok) {
+          document.getElementById('hmMeta').textContent = `${data.company || ''} · Aviso`;
+          document.getElementById('hmBody').innerHTML = `
+            <div class="feedback-preview" style="border-color:rgba(245,158,11,0.45);">
+              <strong>⚠️ ${escapeHtml(data.error || data.detail || 'Não foi possível consultar o Firecrawl Alexandria.')}</strong>
+              <div class="sub" style="margin-top:6px;">Você ainda pode usar o botão de busca manual no LinkedIn abaixo enquanto configura sua chave.</div>
+            </div>
+          `;
+          return;
+        }
+        currentHmContacts = data.contacts || [];
+        const cacheTag = data.cached ? '⚡ Cache local (0 créditos)' : '🌐 Consulta ao vivo (Firecrawl Alexandria)';
+        document.getElementById('hmMeta').textContent = `${data.company} · ${currentHmContacts.length} contatos · ${cacheTag}`;
+        if (!currentHmContacts.length) {
+          document.getElementById('hmBody').innerHTML = '<div class="card" style="color:var(--muted);">Nenhum gestor/recrutador retornado para esta empresa. Tente a busca manual no LinkedIn abaixo.</div>';
+          return;
+        }
+        document.getElementById('hmBody').innerHTML = currentHmContacts.map((c, idx) => `
+          <div class="card" style="margin-bottom:10px;padding:12px 14px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+              <div>
+                <strong>${escapeHtml(c.name)}</strong>
+                <div class="meta">${escapeHtml(c.title || 'Cargo não informado')} ${c.location ? '· ' + escapeHtml(c.location) : ''}</div>
+                ${c.email ? `<div style="margin-top:4px;font-size:0.82rem;color:#6ee7b7;">✉️ ${escapeHtml(c.email)}</div>` : ''}
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${c.email ? `<button class="btn btn-green" style="padding:5px 10px;font-size:0.78rem;" onclick="copyText('${escapeHtml(c.email)}', 'E-mail copiado!')">📋 E-mail</button>` : ''}
+                ${c.linkedin_url ? `<a class="btn" style="padding:5px 10px;font-size:0.78rem;" href="${escapeHtml(c.linkedin_url)}" target="_blank" rel="noopener">🔗 LinkedIn</a>` : ''}
+                <button class="btn btn-primary" style="padding:5px 10px;font-size:0.78rem;" onclick="copyHmOutreach(${idx}, 'dm')">💬 Copiar DM</button>
+                <button class="btn" style="padding:5px 10px;font-size:0.78rem;" onclick="copyHmOutreach(${idx}, 'email')">✉️ Copiar Cold Email</button>
+              </div>
+            </div>
+          </div>
+        `).join('');
+      } finally {
+        if (refreshBtn) refreshBtn.disabled = false;
+      }
+    }
+
+    async function copyHmOutreach(idx, kind) {
+      const c = currentHmContacts[idx];
+      if (!c || !c.outreach) return;
+      if (kind === 'email') {
+        const txt = `Assunto: ${c.outreach.email_subject}\n\n${c.outreach.email_body}`;
+        await navigator.clipboard.writeText(txt);
+        showToast(`Cold email personalizado para ${c.first_name || c.name} copiado!`);
+      } else {
+        await navigator.clipboard.writeText(c.outreach.dm || '');
+        showToast(`DM personalizada para ${c.first_name || c.name} copiada!`);
+      }
+    }
+
     async function launchAssist(jobId) {
       if (!jobId) return;
       showToast('Abrindo Chrome com pré-preenchimento + PDF anexado...');
@@ -784,6 +1073,39 @@ PANEL_HTML = """<!DOCTYPE html>
         loadJobs();
       } else {
         showToast('Erro ao iniciar pré-preenchimento.');
+      }
+    }
+
+    async function runAutoApply(jobId, dryRun = true) {
+      if (!jobId) return;
+      showToast(dryRun ? '🤖 Rodando Auto-Apply (Dry-Run seguro)... aguarde ~15s' : '🚀 Enviando candidatura automaticamente...');
+      const res = await fetch(`/api/jobs/${jobId}/auto-apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: dryRun, force: false }),
+      });
+      if (!res.ok) {
+        showToast('Erro no Auto-Apply.');
+        return;
+      }
+      const data = await res.json();
+      if (data.screenshot_before) {
+        window.open(`/api/auto-apply/screenshot/${encodeURIComponent(data.screenshot_before)}`, '_blank');
+      }
+      if (data.status === 'dry_run_ready') {
+        showToast(`✅ Dry-Run OK! ${data.filled_count} campos preenchidos e 0 pendentes.`);
+        if (confirm(`Dry-Run pronto (${data.filled_count} campos preenchidos, 0 obrigatórios faltando).\nO print abriu em outra aba.\n\nDeseja ENVIAR a candidatura agora automaticamente?`)) {
+          return runAutoApply(jobId, false);
+        }
+      } else if (data.status === 'submitted') {
+        showToast(`🎉 Candidatura enviada automaticamente! (${data.filled_count} campos)`);
+        loadJobs();
+      } else if (data.status === 'paused_missing_required') {
+        showToast(`⚠️ Pausado: faltam campos obrigatórios (${(data.unfilled_required || []).slice(0, 3).join(', ')})`);
+      } else if (data.status === 'paused_captcha') {
+        showToast(`⚠️ Pausado: CAPTCHA detectado. Use Pré-preencher para concluir manualmente.`);
+      } else {
+        showToast(`ℹ️ ${data.detail || data.status}`);
       }
     }
 
@@ -970,6 +1292,106 @@ PANEL_HTML = """<!DOCTYPE html>
       document.getElementById('atsBody').innerHTML = html + llmHtml;
     }
 
+    async function openCampaignModal() {
+      document.getElementById('campaignModal').classList.add('open');
+      await loadCampaignIntel();
+    }
+
+    async function loadCampaignIntel() {
+      const track = document.getElementById('campaignTrackSel').value || 'ai_agents';
+      const body = document.getElementById('campaignBody');
+      body.innerHTML = '<div class="sub">Carregando funil, fila e radar de skills...</div>';
+      const [intelRes, queueRes] = await Promise.all([
+        fetch(`/api/market-intel?track=${encodeURIComponent(track)}`),
+        fetch(`/api/campaign/queue?track=${encodeURIComponent(track)}&min_score=65&limit=12`)
+      ]);
+      if (!intelRes.ok || !queueRes.ok) {
+        body.innerHTML = '<div class="sub" style="color:#fca5a5">Erro ao carregar inteligência de mercado.</div>';
+        return;
+      }
+      const intel = await intelRes.json();
+      const queue = await queueRes.json();
+      const m = intel.campaign_metrics || {};
+      const radar = intel.skills_radar || {};
+      const presentHtml = (radar.present_in_profile || []).slice(0, 10).map(s =>
+        `<span style="display:inline-block;padding:3px 8px;margin:2px;border-radius:999px;background:#064e3b;color:#6ee7b7;font-size:12px;">✓ ${escapeHtml(s.keyword)} (${s.pct}%)</span>`
+      ).join('') || '<span class="sub">Sem dados suficientes.</span>';
+      const missingHtml = (radar.missing_from_profile || []).slice(0, 10).map(s =>
+        `<span style="display:inline-block;padding:3px 8px;margin:2px;border-radius:999px;background:#78350f;color:#fde68a;font-size:12px;">⚠ ${escapeHtml(s.keyword)} (${s.pct}%)</span>`
+      ).join('') || '<span class="sub">Nenhum gap relevante encontrado!</span>';
+      const queueRows = (queue || []).map(q => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid #1f2937;border-radius:8px;margin-bottom:6px;background:#0b1220;">
+          <div>
+            <a href="${escapeHtml(q.url)}" target="_blank" rel="noopener" style="color:#93c5fd;font-weight:600;text-decoration:none;">${escapeHtml(q.title)}</a>
+            <div class="sub">${escapeHtml(q.company)} · ${escapeHtml(q.location || '')} · ATS: <strong>${escapeHtml(q.ats_type)}</strong> ${q.has_kit ? '· ✅ Kit pronto' : ''}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="font-weight:700;color:#34d399;">${q.total_score}%</span>
+            <button class="btn" style="padding:4px 8px;font-size:12px;" onclick="closeModal('campaignModal'); tailorJob(${q.id})">📄 Kit</button>
+          </div>
+        </div>
+      `).join('') || '<div class="sub">Nenhuma vaga nova >= 65% nessa trilha.</div>';
+
+      body.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:14px;">
+          <div style="background:#111827;border:1px solid #1f2937;border-radius:10px;padding:10px;"><div class="sub">Vagas na trilha</div><div style="font-size:20px;font-weight:700;">${m.total_jobs ?? 0}</div></div>
+          <div style="background:#111827;border:1px solid #1f2937;border-radius:10px;padding:10px;"><div class="sub">Fila (&ge;65%)</div><div style="font-size:20px;font-weight:700;color:#60a5fa;">${m.eligible_queue ?? 0}</div></div>
+          <div style="background:#111827;border:1px solid #1f2937;border-radius:10px;padding:10px;"><div class="sub">Kits prontos</div><div style="font-size:20px;font-weight:700;color:#a78bfa;">${m.kits_ready ?? 0}</div></div>
+          <div style="background:#111827;border:1px solid #1f2937;border-radius:10px;padding:10px;"><div class="sub">Aplicadas</div><div style="font-size:20px;font-weight:700;color:#34d399;">${m.applied ?? 0}</div></div>
+          <div style="background:#111827;border:1px solid #1f2937;border-radius:10px;padding:10px;"><div class="sub">Respostas</div><div style="font-size:20px;font-weight:700;color:#fbbf24;">${m.responses ?? 0} (${m.response_rate_pct ?? 0}%)</div></div>
+          <div style="background:#111827;border:1px solid #1f2937;border-radius:10px;padding:10px;"><div class="sub">Entrevistas</div><div style="font-size:20px;font-weight:700;color:#34d399;">${m.interviews ?? 0} (${m.interview_rate_pct ?? 0}%)</div></div>
+        </div>
+        <div style="margin-bottom:14px;padding:12px;border:1px solid #1f2937;border-radius:10px;background:#0f172a;">
+          <div style="font-weight:600;margin-bottom:6px;">📡 Radar de Skills Mais Pedidas (${radar.sample_jobs ?? 0} vagas reais analisadas)</div>
+          <div class="sub" style="margin-bottom:4px;">Já presentes no seu perfil:</div>
+          <div style="margin-bottom:8px;">${presentHtml}</div>
+          <div class="sub" style="margin-bottom:4px;">Gaps frequentes no mercado (avaliar adicionar/estudar):</div>
+          <div>${missingHtml}</div>
+        </div>
+        <div>
+          <div style="font-weight:600;margin-bottom:8px;">🎯 Fila Priorizada da Campanha (Top ${queue.length})</div>
+          ${queueRows}
+        </div>
+      `;
+    }
+
+    async function runPrepareCampaignKits() {
+      const btn = document.getElementById('prepKitsBtn');
+      const track = document.getElementById('campaignTrackSel').value || 'ai_agents';
+      btn.disabled = true; btn.textContent = '⏳ Gerando kits em lote...';
+      const res = await fetch('/api/campaign/prepare-kits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ track, min_score: 65.0, limit: 8 })
+      });
+      btn.disabled = false; btn.textContent = '⚡ Gerar Kits ATS (Top 8)';
+      if (res.ok) {
+        const d = await res.json();
+        showToast(`Kits gerados: ${d.prepared_count}/${d.queued} (erros: ${d.error_count})`);
+        loadCampaignIntel();
+        loadJobs();
+      } else {
+        showToast('Erro ao gerar kits em lote.');
+      }
+    }
+
+    async function launchCampaignQueue() {
+      const btn = document.getElementById('launchQueueBtn');
+      const track = document.getElementById('campaignTrackSel').value || 'ai_agents';
+      btn.disabled = true; btn.textContent = '⏳ Abrindo fila...';
+      const res = await fetch('/api/campaign/launch-queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ track, min_score: 65.0, limit: 10 })
+      });
+      btn.disabled = false; btn.textContent = '🚀 Disparar Fila (Top 10)';
+      if (res.ok) {
+        showToast('Fila semi-automática aberta! Revise no Chrome e confirme [Enter] no terminal.');
+      } else {
+        showToast('Erro ao abrir fila semi-automática.');
+      }
+    }
+
     async function triggerHunt() {
       const btn = document.getElementById('huntBtn');
       btn.disabled = true; btn.textContent = '⏳ Buscando vagas...';
@@ -1009,6 +1431,12 @@ def list_jobs() -> list[dict[str, Any]]:
         else:
             r["apply_url"] = r.get("url") or ""
             r["direct_email"] = ""
+        r["salary_benchmark"] = estimate_salary_benchmark(
+            title=r.get("title") or "",
+            work_mode=r.get("work_mode") or "",
+            country=r.get("country") or "",
+            salary_raw=r.get("salary") or "",
+        )
     return rows
 
 
@@ -1074,6 +1502,18 @@ def tailor_existing_job(job_id: int, opts: TailorOptions) -> dict[str, Any]:
     return {**result, "answers": answers, "job": job}
 
 
+@app.post("/api/jobs/{job_id}/hiring-managers")
+def lookup_hiring_managers(job_id: int, body: HiringManagerRequest) -> dict[str, Any]:
+    job = db.get_job_by_id(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Vaga não encontrada")
+    return find_hiring_managers(
+        job,
+        force_refresh=body.force_refresh,
+        limit=body.limit,
+    )
+
+
 @app.post("/api/jobs/{job_id}/answer-question")
 def answer_form_question(job_id: int, body: AnswerQuestionRequest) -> dict[str, Any]:
     import requests as _req
@@ -1132,6 +1572,165 @@ def apply_assist_job(job_id: int) -> dict[str, Any]:
     return {"ok": True, "job_id": job_id, "answers": answers}
 
 
+@app.post("/api/jobs/{job_id}/auto-apply")
+def api_auto_apply_job(job_id: int, payload: AutoApplyRequest | None = None) -> dict[str, Any]:
+    req = payload or AutoApplyRequest()
+    return run_auto_apply(job_id=job_id, dry_run=req.dry_run, force=req.force, headless=True)
+
+
+@app.get("/api/auto-apply/attempts")
+def api_auto_apply_attempts(limit: int = 30) -> dict[str, Any]:
+    return {"attempts": list_apply_attempts(limit=limit)}
+
+
+@app.get("/api/auto-apply/screenshot/{filename}")
+def api_auto_apply_screenshot(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    p = APPLIES_DIR / safe_name
+    if not p.exists() or p.suffix.lower() != ".png":
+        raise HTTPException(status_code=404, detail="Screenshot não encontrado")
+    return FileResponse(str(p), media_type="image/png", filename=p.name)
+
+
+def _find_job_by_url(url: str) -> dict[str, Any] | None:
+    if not url:
+        return None
+    clean = url.split("?")[0].rstrip("/").lower()
+    clean_no_apply = clean[:-6] if clean.endswith("/apply") else clean
+    with sqlite3.connect(str(BASE_DIR / "data" / "jobs.db")) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 400").fetchall()
+        for r in rows:
+            u = (r["url"] or "").split("?")[0].rstrip("/").lower()
+            if u and (u == clean or u == clean_no_apply or clean_no_apply in u or u in clean_no_apply):
+                return dict(r)
+    return None
+
+
+@app.get("/api/extension/health")
+def api_extension_health() -> dict[str, Any]:
+    return {"ok": True, "service": "job-hunter"}
+
+
+@app.post("/api/extension/plan-fill")
+def api_extension_plan_fill(payload: ExtensionPlanRequest) -> dict[str, Any]:
+    profile = load_candidate_profile()
+    min_conf = float(profile.get("guardrails", {}).get("min_field_confidence", 0.75))
+    matched_job = _find_job_by_url(payload.url)
+
+    job_ctx: dict[str, Any] = matched_job or {
+        "id": None,
+        "title": payload.title or "Vaga",
+        "company": "",
+        "description": (payload.page_text or "")[:2500],
+        "country": "",
+        "url": payload.url,
+    }
+    lang = detect_language(job_ctx.get("title") or "", job_ctx.get("description") or "", job_ctx.get("country") or "")
+    track = detect_track(job_ctx.get("title") or "", job_ctx.get("description") or "")
+    qa_list = build_form_answers(job_ctx, track=track, lang=lang)
+    qa_map = {
+        "why": qa_list[0]["answer"] if len(qa_list) > 0 else "",
+        "project": qa_list[1]["answer"] if len(qa_list) > 1 else "",
+    }
+
+    fills: list[dict[str, Any]] = []
+    remaining_for_llm: list[dict[str, Any]] = []
+    filled_uids: set[str] = set()
+
+    for f in payload.fields:
+        if (f.get("value") or "").strip():
+            continue
+        val, conf, src = _match_deterministic_value(f, profile, job_ctx, lang, qa_map)
+        if val is not None and conf >= min_conf:
+            fills.append({"uid": f["uid"], "label": f.get("label") or f.get("name") or "", "value": val, "source": src, "confidence": conf})
+            filled_uids.add(f["uid"])
+        elif f.get("required") or f.get("tag") in ("textarea", "select"):
+            remaining_for_llm.append(f)
+
+    if remaining_for_llm:
+        llm_answers = _resolve_fields_with_llm(remaining_for_llm, profile, job_ctx, lang)
+        for f in remaining_for_llm:
+            ans = llm_answers.get(f["uid"])
+            if ans and float(ans.get("confidence", 0)) >= min_conf:
+                fills.append(
+                    {
+                        "uid": f["uid"],
+                        "label": f.get("label") or f.get("name") or "",
+                        "value": ans["value"],
+                        "source": f"llm ({ans.get('reason', '')})",
+                        "confidence": float(ans.get("confidence", 0.8)),
+                    }
+                )
+                filled_uids.add(f["uid"])
+
+    unfilled_required = [
+        (f.get("label") or f.get("name") or f.get("id") or "campo obrigatório")
+        for f in payload.fields
+        if f.get("required") and not (f.get("value") or "").strip() and f.get("uid") not in filled_uids
+    ]
+
+    # Prepara PDF sob medida (ou currículo mais recente) em base64 para anexar no <input type="file">
+    resume_payload: dict[str, Any] | None = None
+    pdf_path: Path | None = None
+    if matched_job:
+        p_str = matched_job.get("tailored_resume_path") or ""
+        if not p_str or not Path(p_str).exists():
+            try:
+                kit = generate_tailored_kit(matched_job)
+                p_str = kit["pdf_path"]
+                db.set_tailored_resume(int(matched_job["id"]), p_str, kit["linkedin_dm"])
+            except Exception:
+                p_str = ""
+        if p_str and Path(p_str).exists():
+            pdf_path = Path(p_str)
+    if pdf_path is None:
+        # Fallback: gera ou usa o PDF mais recente em output/
+        out_dir = BASE_DIR / "output"
+        if out_dir.exists():
+            pdfs = sorted(out_dir.glob("*.pdf"), key=lambda x: x.stat().st_mtime, reverse=True)
+            if pdfs:
+                pdf_path = pdfs[0]
+    if pdf_path and pdf_path.exists() and pdf_path.stat().st_size < 8 * 1024 * 1024:
+        resume_payload = {
+            "filename": pdf_path.name,
+            "mime": "application/pdf",
+            "base64": base64.b64encode(pdf_path.read_bytes()).decode("ascii"),
+        }
+
+    return {
+        "ok": True,
+        "ats_type": detect_ats(payload.url),
+        "lang": lang,
+        "job": {
+            "id": matched_job["id"],
+            "title": matched_job["title"],
+            "company": matched_job["company"],
+            "score": matched_job.get("total_score"),
+            "status": matched_job.get("status"),
+        }
+        if matched_job
+        else None,
+        "fills": fills,
+        "unfilled_required": unfilled_required,
+        "resume": resume_payload,
+        "qa": qa_list,
+    }
+
+
+@app.post("/api/extension/mark-applied")
+def api_extension_mark_applied(payload: ExtensionMarkAppliedRequest) -> dict[str, Any]:
+    job_id = payload.job_id
+    if not job_id and payload.url:
+        found = _find_job_by_url(payload.url)
+        if found:
+            job_id = int(found["id"])
+    if not job_id:
+        return {"ok": False, "detail": "Vaga não encontrada no banco local jobs.db para esta URL."}
+    db.update_status(job_id, "applied", notes="[Chrome Extension] Candidatura marcada pela extensão.")
+    return {"ok": True, "job_id": job_id, "status": "applied"}
+
+
 @app.get("/api/jobs/{job_id}/pdf")
 def serve_tailored_pdf(job_id: int) -> FileResponse:
     job = db.get_job_by_id(job_id)
@@ -1171,6 +1770,55 @@ def post_ats_audit() -> dict[str, Any]:
     return run_ats_audit()
 
 
+@app.get("/api/market-intel")
+def api_market_intel(track: str = "ai_agents") -> dict[str, Any]:
+    return get_market_intelligence(
+        db_path=BASE_DIR / "data" / "jobs.db",
+        master_path=BASE_DIR / "config" / "resume_master.json",
+        track=track,
+    )
+
+
+@app.get("/api/campaign/queue")
+def api_campaign_queue(track: str = "ai_agents", min_score: float = 65.0, limit: int = 15) -> list[dict[str, Any]]:
+    return build_campaign_queue(
+        track=track,
+        min_score=min_score,
+        limit=limit,
+        db_path=BASE_DIR / "data" / "jobs.db",
+    )
+
+
+@app.post("/api/campaign/prepare-kits")
+def api_campaign_prepare_kits(req: CampaignPrepareRequest) -> dict[str, Any]:
+    return prepare_campaign_kits(
+        track=req.track,
+        min_score=req.min_score,
+        limit=req.limit,
+        db_path=BASE_DIR / "data" / "jobs.db",
+    )
+
+
+@app.post("/api/campaign/launch-queue")
+def api_campaign_launch_queue(req: CampaignPrepareRequest) -> dict[str, Any]:
+    """Abre a fila semi-automática em um console interativo + Chrome persistente."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "src.auto_applier",
+        "--campaign-apply",
+        "--track",
+        req.track,
+        "--min-score",
+        str(req.min_score),
+        "--limit",
+        str(req.limit),
+    ]
+    creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    subprocess.Popen(cmd, cwd=str(BASE_DIR), creationflags=creationflags)
+    return {"ok": True, "track": req.track, "min_score": req.min_score, "limit": req.limit}
+
+
 @app.post("/api/hunt")
 def api_hunt() -> dict[str, Any]:
     return run_hunt(open_browser=False, notify=False)
@@ -1200,8 +1848,59 @@ def api_interview_prep(app_id: int) -> dict[str, Any]:
     return res
 
 
+@app.get("/api/lusga/jobs")
+def api_lusga_jobs() -> list[dict[str, Any]]:
+    return list_lusga_jobs()
+
+
+@app.post("/api/lusga/hunt")
+def api_lusga_hunt() -> dict[str, Any]:
+    return run_lusga_hunt()
+
+
+@app.post("/api/lusga/jobs/{job_id}/status")
+def api_lusga_status(job_id: int, body: StatusUpdate) -> dict[str, Any]:
+    ok = update_lusga_status(job_id, body.status)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Vaga do Lusga não encontrada")
+    return {"ok": True}
+
+
+@app.get("/api/lusga/telegram-digest")
+def api_lusga_telegram_digest(limit: int = 8) -> dict[str, Any]:
+    return build_telegram_digest(limit=limit)
+
+
+@app.post("/api/lusga/telegram-send")
+def api_lusga_telegram_send(limit: int = 8) -> dict[str, Any]:
+    return send_telegram_digest(limit=limit)
+
+
+def _ensure_stdio() -> None:
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log_path = BASE_DIR / "data" / "server.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    stream = open(log_path, "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+
+
+def _wait_for_port(host: str, port: int, timeout: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                return True
+        except OSError:
+            time.sleep(0.25)
+    return False
+
+
 def _open_chrome_later(url: str) -> None:
-    time.sleep(1.2)
+    _wait_for_port("127.0.0.1", 8765, timeout=15.0)
     chrome = _find_chrome()
     if chrome:
         subprocess.Popen([str(chrome), "--profile-directory=Default", url])
@@ -1210,9 +1909,10 @@ def _open_chrome_later(url: str) -> None:
 
 
 def main() -> None:
+    _ensure_stdio()
     url = "http://127.0.0.1:8765"
     threading.Thread(target=_open_chrome_later, args=(url,), daemon=True).start()
-    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning", use_colors=False)
 
 
 if __name__ == "__main__":

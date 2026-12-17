@@ -69,7 +69,7 @@ def build_form_answers(job: dict[str, Any], track: str | None = None, lang: str 
     country = job.get("country") or ""
 
     resolved_lang = lang or detect_language(title, desc, country)
-    resolved_track = track or detect_track(title, desc)
+    resolved_track = track or detect_track(title, desc, company)
 
     if resolved_lang == "en":
         if resolved_track == "ai_agents":
@@ -92,6 +92,15 @@ def build_form_answers(job: dict[str, Any], track: str | None = None, lang: str 
             why_ans = (
                 f"I'm applying for {title} at {company} because I bring both hands-on industrial process & environmental experience (P&G and INEA, Lean Six Sigma Green Belt, ISO 9001/14001/45001) "
                 "and modern data/automation capabilities (Python, SQL, Power BI, AI) to drive operational efficiency and compliance."
+            )
+        elif resolved_track == "oil_and_gas":
+            project_ans = (
+                "I bring a hybrid Chemical Engineering + Data/AI background: at P&G I managed purified water and wastewater systems and led a Lean Six Sigma project (+15% RO efficiency), "
+                "at INEA I handled industrial environmental licensing, and at Seazone I led financial/CapEx modeling across 27 projects (IRR/ROI) plus a production fleet of 13 AI agents and OCR pipelines using Python, SQL, Power BI, and PostGIS."
+            )
+            why_ans = (
+                f"I'm very excited about {title} at {company} because Oil & Gas operations need professionals who speak both industrial engineering/HSE (Chemical Engineering, P&G, INEA, ISO 9001/14001/45001) "
+                "and modern Data/AI execution (Python, SQL, Power BI, automation) to drive measurable operational and financial performance."
             )
         else:
             project_ans = (
@@ -136,6 +145,15 @@ def build_form_answers(job: dict[str, Any], track: str | None = None, lang: str 
         why_ans = (
             f"Tenho muito interesse na vaga de {title} na {company} por reunir formação em Engenharia Química (UFRRJ), certificação Lean Six Sigma Green Belt, "
             "formação de Auditor SGI (ISO 9001, 14001 e 45001) e vivência prática em processos industriais (P&G) e licenciamento ambiental (INEA), somados ao domínio de Power BI, Python e automação."
+        )
+    elif resolved_track == "oil_and_gas":
+        project_ans = (
+            "Reúno base industrial e entrega em dados/IA: na P&G gerenciei utilidades, água purificada e efluentes (+15% em osmose reversa com Lean Six Sigma), "
+            "no INEA atuei com licenciamento ambiental industrial, e na Seazone liderei modelagem financeira de 27 projetos (TIR/ROI) e 13 agentes de IA + pipelines de OCR em produção com Python, SQL, Power BI e PostGIS."
+        )
+        why_ans = (
+            f"A vaga de {title} na {company} combina exatamente os dois mundos da minha trajetória: Engenharia Química, processos industriais e conformidade (P&G, INEA, Green Belt, Auditor SGI) "
+            "com capacidade prática de construir soluções de Dados, Analytics e IA para gerar eficiência operacional e resultado financeiro em Óleo & Gás."
         )
     else:
         project_ans = (
@@ -218,15 +236,28 @@ def _try_upload_resume(page: Any, pdf_path: Path) -> bool:
 
 
 def _maybe_open_apply_tab(page: Any) -> None:
-    """Em páginas tipo Ashby/Lever/Greenhouse onde há botão 'Apply' para abrir o formulário."""
+    """Abre o formulário em ATS diversos (Ashby, Lever, Greenhouse, InHire, Gupy, LinkedIn Easy Apply, BridgLabs)."""
     apply_selectors = [
+        # LinkedIn Easy Apply
+        'button.jobs-apply-button',
+        'button:has-text("Candidatura simplificada")',
+        'button:has-text("Easy Apply")',
+        # InHire / Gupy / PT-BR
+        'button[data-testid="apply-button"]',
+        'button:has-text("Candidatar-se para a vaga")',
+        'button:has-text("Candidatar-se à vaga")',
+        'button:has-text("Aplicar para a vaga")',
+        'a:has-text("Candidatar-se")',
+        'button:has-text("Candidatar-se")',
+        # Greenhouse / Lever / Ashby / EN
         'a:has-text("Apply for this job")',
         'button:has-text("Apply for this job")',
         'a:has-text("Apply now")',
         'button:has-text("Apply now")',
         'button:has-text("Apply")',
-        'a:has-text("Candidatar-se")',
-        'button:has-text("Candidatar-se")',
+        # BridgLabs
+        'a:has-text("Ver vaga")',
+        'a:has-text("Ir para a vaga")',
     ]
     # Se já existe input de email ou file visível, já estamos no formulário
     try:
@@ -244,6 +275,139 @@ def _maybe_open_apply_tab(page: Any) -> None:
                 return
         except Exception:
             continue
+
+
+def fill_standard_fields_on_page(page: Any, pdf_path: Path, lang: str = "pt") -> list[str]:
+    """Preenche campos padrão + anexa PDF na página atual (reutilizável no modo individual e na fila em lote)."""
+    cand = _load_candidate_info()
+    filled: list[str] = []
+
+    first_ok = _try_fill(
+        page,
+        [
+            'input[name*="first_name" i]',
+            'input[id*="first_name" i]',
+            'input[name*="firstName" i]',
+            'input[autocomplete="given-name"]',
+            'input[placeholder*="First name" i]',
+            'input[placeholder*="Primeiro nome" i]',
+            'input[placeholder*="Nome" i]:not([placeholder*="Sobrenome" i]):not([placeholder*="completo" i])',
+        ],
+        cand["first_name"],
+    )
+    last_ok = _try_fill(
+        page,
+        [
+            'input[name*="last_name" i]',
+            'input[id*="last_name" i]',
+            'input[name*="lastName" i]',
+            'input[autocomplete="family-name"]',
+            'input[placeholder*="Last name" i]',
+            'input[placeholder*="Sobrenome" i]',
+        ],
+        cand["last_name"],
+    )
+    if first_ok and last_ok:
+        filled.append("Nome + Sobrenome")
+    else:
+        if _try_fill(
+            page,
+            [
+                'input[name="name" i]',
+                'input[name*="full_name" i]',
+                'input[name*="fullName" i]',
+                'input[autocomplete="name"]',
+                'input[placeholder*="Full name" i]',
+                'input[placeholder*="Nome completo" i]',
+            ],
+            cand["full_name"],
+        ):
+            filled.append("Nome completo")
+
+    if _try_fill(
+        page,
+        [
+            'input[type="email"]',
+            'input[name*="email" i]',
+            'input[id*="email" i]',
+            'input[autocomplete="email"]',
+            'input[placeholder*="e-mail" i]',
+        ],
+        cand["email"],
+    ):
+        filled.append("E-mail")
+
+    if _try_fill(
+        page,
+        [
+            'input[type="tel"]',
+            'input[name*="phone" i]',
+            'input[id*="phone" i]',
+            'input[name*="telefone" i]',
+            'input[name*="celular" i]',
+            'input[placeholder*="Telefone" i]',
+            'input[placeholder*="Celular" i]',
+            'input[autocomplete="tel"]',
+        ],
+        cand["phone"] if lang == "en" else cand["phone_br"],
+    ):
+        filled.append("Telefone")
+
+    if _try_fill(
+        page,
+        [
+            'input[name*="linkedin" i]',
+            'input[id*="linkedin" i]',
+            'input[placeholder*="linkedin" i]',
+            'input[aria-label*="linkedin" i]',
+        ],
+        cand["linkedin"],
+    ):
+        filled.append("LinkedIn")
+
+    if cand["github"] and _try_fill(
+        page,
+        [
+            'input[name*="github" i]',
+            'input[id*="github" i]',
+            'input[placeholder*="github" i]',
+            'input[aria-label*="github" i]',
+        ],
+        cand["github"],
+    ):
+        filled.append("GitHub")
+
+    if _try_fill(
+        page,
+        [
+            'input[name*="location" i]',
+            'input[id*="location" i]',
+            'input[name*="city" i]',
+            'input[name*="cidade" i]',
+            'input[placeholder*="Location" i]',
+            'input[placeholder*="Cidade" i]',
+        ],
+        cand["city_en"] if lang == "en" else cand["city_pt"],
+    ):
+        filled.append("Localização")
+
+    if _try_fill(
+        page,
+        [
+            'input[name*="salary" i]',
+            'input[id*="salary" i]',
+            'input[name*="pretens" i]',
+            'input[placeholder*="pretens" i]',
+            'input[placeholder*="salary" i]',
+        ],
+        "US$ 55,000/year" if lang == "en" else "R$ 7.000",
+    ):
+        filled.append("Pretensão salarial")
+
+    if _try_upload_resume(page, pdf_path):
+        filled.append(f"PDF anexado ({pdf_path.name})")
+
+    return filled
 
 
 def run_assisted_apply(job_id: int) -> None:

@@ -87,8 +87,7 @@ def get_job_age_days(raw: str | None, now: datetime | None = None) -> int | None
     if dt is None:
         return None
     ref = now or datetime.now(timezone.utc)
-    delta = ref - dt
-    return max(0, delta.days)
+    return max(0, (ref.date() - dt.date()).days)
 
 
 def is_job_fresh(raw: str | None, max_age_days: int, allow_unknown: bool = True, now: datetime | None = None) -> bool:

@@ -1,6 +1,7 @@
 """Rastreador de candidaturas e retornos de e-mail integrado ao jobs.db."""
 from __future__ import annotations
 
+import csv
 import json
 import re
 import sqlite3
@@ -12,6 +13,7 @@ from typing import Any
 
 DB_PATH = Path(r"D:\Projetos IA\job-hunter\data\jobs.db")
 REPORT_MD_PATH = Path(r"D:\Projetos IA\job-hunter\reports\candidaturas_tracker.md")
+CSV_EXPORT_PATH = Path(r"D:\Projetos IA\job-hunter\reports\candidaturas_tracker.csv")
 
 TRACKER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS applications (
@@ -570,13 +572,155 @@ def load_winning_keywords(db_path: Path = DB_PATH) -> list[str]:
     return [k for k, _ in ranked[:15]]
 
 
+def _stage_outcome(stage: str) -> str:
+    st = (stage or "").lower().strip()
+    if st in {"teste", "entrevista", "proposta"}:
+        return "positiva"
+    if st in {"rejeitada", "encerrada"}:
+        return "negativa"
+    return "em_aberto"
+
+
+def export_applications_csv(
+    db_path: Path = DB_PATH,
+    out_path: Path = CSV_EXPORT_PATH,
+) -> Path:
+    """Exporta todas as candidaturas (positivas, negativas e em aberto) para CSV enriquecido com dados de jobs."""
+    init_tracker_db(db_path)
+    sync_applied_from_jobs(db_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT
+                a.id, a.company, a.title, a.platform, a.stage,
+                a.applied_at, a.last_update_at, a.last_email_subject, a.notes,
+                j.total_score AS job_score, j.work_mode, j.location,
+                j.matched_skills, j.tailored_resume_path
+            FROM applications a
+            LEFT JOIN jobs j ON a.job_id = j.id
+            ORDER BY a.last_update_at DESC
+            """
+        ).fetchall()
+
+    fieldnames = [
+        "id", "company", "title", "platform", "stage", "outcome",
+        "applied_at", "last_update_at", "job_score", "work_mode", "location",
+        "matched_skills", "tailored_resume_path", "last_email_subject", "notes",
+    ]
+    with out_path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in rows:
+            skills_str = ""
+            if r["matched_skills"]:
+                try:
+                    skills_str = ", ".join(json.loads(r["matched_skills"]))
+                except Exception:
+                    skills_str = str(r["matched_skills"])
+            writer.writerow(
+                {
+                    "id": r["id"],
+                    "company": r["company"],
+                    "title": r["title"],
+                    "platform": r["platform"] or "",
+                    "stage": r["stage"],
+                    "outcome": _stage_outcome(r["stage"]),
+                    "applied_at": r["applied_at"] or "",
+                    "last_update_at": r["last_update_at"] or "",
+                    "job_score": r["job_score"] if r["job_score"] is not None else "",
+                    "work_mode": r["work_mode"] or "",
+                    "location": r["location"] or "",
+                    "matched_skills": skills_str,
+                    "tailored_resume_path": r["tailored_resume_path"] or "",
+                    "last_email_subject": r["last_email_subject"] or "",
+                    "notes": r["notes"] or "",
+                }
+            )
+    return out_path
+
+
+def get_outcome_analytics(db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Cruza candidaturas positivas vs. negativas com score do matcher e trilha para calibrar estratégia."""
+    init_tracker_db(db_path)
+    sync_applied_from_jobs(db_path)
+    from .resume_tailor import detect_track
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT a.stage, a.company, a.title, a.platform,
+                   j.total_score, j.description
+            FROM applications a
+            LEFT JOIN jobs j ON a.job_id = j.id
+            """
+        ).fetchall()
+
+    counts = {"positiva": 0, "negativa": 0, "em_aberto": 0}
+    pos_scores: list[float] = []
+    neg_scores: list[float] = []
+    by_track: dict[str, dict[str, int]] = {}
+
+    for r in rows:
+        out = _stage_outcome(r["stage"])
+        counts[out] += 1
+        score = r["total_score"]
+        if score is not None:
+            if out == "positiva":
+                pos_scores.append(float(score))
+            elif out == "negativa":
+                neg_scores.append(float(score))
+
+        track = detect_track(r["title"] or "", r["description"] or "")
+        tr = by_track.setdefault(track, {"total": 0, "positiva": 0, "negativa": 0, "em_aberto": 0})
+        tr["total"] += 1
+        tr[out] += 1
+
+    track_summary = []
+    for tr_name, d in sorted(by_track.items(), key=lambda x: -x[1]["total"]):
+        decided = d["positiva"] + d["negativa"]
+        track_summary.append(
+            {
+                "track": tr_name,
+                **d,
+                "conversion_over_total_pct": round(100.0 * d["positiva"] / d["total"], 1) if d["total"] else 0.0,
+                "conversion_over_decided_pct": round(100.0 * d["positiva"] / decided, 1) if decided else 0.0,
+            }
+        )
+
+    return {
+        "counts": counts,
+        "avg_matcher_score_positive": round(sum(pos_scores) / len(pos_scores), 1) if pos_scores else None,
+        "avg_matcher_score_negative": round(sum(neg_scores) / len(neg_scores), 1) if neg_scores else None,
+        "by_track": track_summary,
+        "winning_keywords": load_winning_keywords(db_path),
+    }
+
+
 def main() -> None:
     if len(sys.argv) < 2 or sys.argv[1] == "--sync-only":
         init_tracker_db()
         added = sync_applied_from_jobs()
         out = export_markdown_report()
+        csv_out = export_applications_csv()
         stats = get_funnel_stats()
-        print(json.dumps({"synced_from_jobs": added, "report": str(out), "total_applications": stats["total"]}, ensure_ascii=False, indent=2))
+        analytics = get_outcome_analytics()
+        print(
+            json.dumps(
+                {
+                    "synced_from_jobs": added,
+                    "report": str(out),
+                    "csv_report": str(csv_out),
+                    "total_applications": stats["total"],
+                    "outcome_analytics": analytics,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return
 
     raw_path = Path(sys.argv[1])

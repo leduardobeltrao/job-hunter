@@ -18,14 +18,24 @@
       { "keywords": "Engenheiro de Processos", "location": "Rio de Janeiro, Brasil", "remote_only": false },
       { "keywords": "Melhoria Contínua", "location": "Rio de Janeiro, Brasil", "remote_only": false },
       { "keywords": "Analista Ambiental", "location": "Rio de Janeiro, Brasil", "remote_only": false },
-      { "keywords": "Excelência Operacional", "location": "Rio de Janeiro, Brasil", "remote_only": false }
+      { "keywords": "Excelência Operacional", "location": "Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "Óleo e Gás Dados", "location": "Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "Databricks", "location": "Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "Engenheiro de Processos", "location": "Macaé, Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "LLM Python Agentes", "location": "Brazil", "remote_only": true },
+      { "keywords": "IA Generativa Automação Python", "location": "Brazil", "remote_only": true },
+      { "keywords": "Prompt Engineer", "location": "Brazil", "remote_only": true },
+      { "keywords": "Agentic AI", "location": "Brazil", "remote_only": true },
+      { "keywords": "Power BI Python SQL Automação", "location": "Brazil", "remote_only": true },
+      { "keywords": "Lean Six Sigma Power BI Python", "location": "Rio de Janeiro, Brasil", "remote_only": false },
+      { "keywords": "Modelagem Financeira Power BI Python", "location": "Rio de Janeiro, Brasil", "remote_only": false }
     ]
   },
   "apify_linkedin": {
     "enabled": true,
     "max_age_days": 7,
     "jobs_per_url": 12,
-    "max_total_jobs": 160,
+    "max_total_jobs": 240,
     "queries": [
       { "keywords": "AI Engineer", "location": "Brazil", "remote_only": true },
       { "keywords": "Engenheiro de IA", "location": "Brazil", "remote_only": true },
@@ -40,15 +50,90 @@
       { "keywords": "Gerente de Projetos Dados", "location": "Brazil", "remote_only": true },
       { "keywords": "AI Engineer", "location": "Latin America", "remote_only": true },
       { "keywords": "AI Automation Engineer", "location": "Latin America", "remote_only": true },
+      { "keywords": "Prompt Engineer", "location": "Latin America", "remote_only": true },
+      { "keywords": "Agentic AI Engineer", "location": "Latin America", "remote_only": true },
       { "keywords": "Analytics Engineer", "location": "Latin America", "remote_only": true },
-      { "keywords": "GTM Engineer", "location": "Latin America", "remote_only": true }
+      { "keywords": "GTM Engineer", "location": "Latin America", "remote_only": true },
+      { "keywords": "Analista de Dados", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Inteligência Artificial", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Melhoria Contínua", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Engenheiro de Processos", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "PRIO", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "L'Oréal", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "White Martins", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Alvarez & Marsal", "location": "Brazil", "remote_only": false },
+      { "keywords": "Vibra Energia", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Ipiranga", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Shell", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Equinor", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "TotalEnergies", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "MODEC", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "SBM Offshore", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "SLB", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "TechnipFMC", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Subsea7", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Brava Energia", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Trident Energy", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Analista de Performance", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Halliburton", "location": "Rio de Janeiro, Brazil", "remote_only": false },
+      { "keywords": "Databricks", "location": "Brazil", "remote_only": true },
+      { "keywords": "LLM RAG Python", "location": "Brazil", "remote_only": true },
+      { "keywords": "LLM RAG Python", "location": "Latin America", "remote_only": true },
+      { "keywords": "IA Generativa Python Automação", "location": "Brazil", "remote_only": true },
+      { "keywords": "Power BI Python SQL", "location": "Brazil", "remote_only": true },
+      { "keywords": "Lean Six Sigma Dados", "location": "Rio de Janeiro, Brazil", "remote_only": false }
+    ]
+  },
+  "inhire": {
+    "enabled": true,
+    "max_details_per_tenant": 100,
+    "tenants": [
+      "radix",
+      "indicium",
+      "neoway",
+      "dock",
+      "loggi",
+      "olist",
+      "qitech",
+      "xp",
+      "cobli",
+      "contaazul",
+      "qive",
+      "involves",
+      "cora",
+      "celcoin",
+      "magalu",
+      "sicredi",
+      "b3",
+      "bradesco"
+    ]
+  },
+  "workday": {
+    "enabled": true,
+    "max_details_per_board": 25,
+    "boards": [
+      { "company": "Michelin", "tenant": "michelinhr", "wd": "wd3", "site": "Michelin", "search_terms": ["Rio de Janeiro", "Brazil"] },
+      { "company": "P&G", "tenant": "pg", "wd": "wd5", "site": "1000", "search_terms": ["Rio de Janeiro", "Brazil"] },
+      { "company": "Baker Hughes", "tenant": "bakerhughes", "wd": "wd5", "site": "BakerHughes", "search_terms": ["Rio de Janeiro", "Macae", "Brazil"] },
+      { "company": "Equinor", "tenant": "equinor", "wd": "wd3", "site": "EQNR", "search_terms": ["Rio de Janeiro", "Brazil"] },
+      { "company": "PwC", "tenant": "pwc", "wd": "wd3", "site": "Global_Experienced_Careers", "search_terms": ["Rio de Janeiro", "Brazil"] }
     ]
   },
   "linkedin_posts": {
     "enabled": true,
-    "max_posts_total": 48,
+    "max_posts_total": 80,
     "posted_limit": "week",
     "apify_queries": [
+      {
+        "label": "E-mail Direto — IA, Dados & Automação (Remoto)",
+        "default_location": "Remoto (Brasil)",
+        "q": "\"envie seu currículo\" (\"Dados\" OR \"IA\" OR \"Power BI\" OR \"Python\") remoto"
+      },
+      {
+        "label": "IA & Automação Júnior/Pleno (Remoto)",
+        "default_location": "Remoto (Brasil)",
+        "q": "(\"contratando\" OR \"vaga\") (\"Analista de IA\" OR \"Analista de Dados\" OR \"Automação\") \"Pleno\""
+      },
       {
         "label": "Engenharia de IA & Agentes (Remoto)",
         "default_location": "Remoto (Brasil)",
@@ -78,6 +163,11 @@
         "label": "Processos & Dados (RJ)",
         "default_location": "Rio de Janeiro, RJ",
         "q": "(\"contratando\" OR \"vaga\") (\"Processos\" OR \"Melhoria Contínua\" OR \"Dados\") \"Rio de Janeiro\""
+      },
+      {
+        "label": "Óleo & Gás — Dados, IA, Processos & HSE (RJ/Macaé)",
+        "default_location": "Rio de Janeiro, RJ",
+        "q": "(\"contratando\" OR \"vaga\") (\"Óleo e Gás\" OR \"Oil & Gas\" OR \"PRIO\" OR \"Equinor\" OR \"Shell\" OR \"MODEC\" OR \"SBM\" OR \"SLB\" OR \"TechnipFMC\") (\"Dados\" OR \"IA\" OR \"Processos\" OR \"HSE\" OR \"Ambiental\" OR \"Databricks\")"
       }
     ]
   },
@@ -102,7 +192,23 @@
       { "term": "Analista Ambiental", "remote_only": false },
       { "term": "Melhoria Contínua", "remote_only": false },
       { "term": "Engenharia Química", "remote_only": false },
-      { "term": "Excelência Operacional", "remote_only": false }
+      { "term": "Excelência Operacional", "remote_only": false },
+      { "term": "PRIO", "remote_only": false },
+      { "term": "Vibra", "remote_only": false },
+      { "term": "Brava Energia", "remote_only": false },
+      { "term": "PetroReconcavo", "remote_only": false },
+      { "term": "MODEC", "remote_only": false },
+      { "term": "Óleo e Gás", "remote_only": false },
+      { "term": "Analista de Performance", "remote_only": false },
+      { "term": "Trident Energy", "remote_only": false },
+      { "term": "Databricks", "remote_only": true },
+      { "term": "Globo", "remote_only": false },
+      { "term": "Raízen", "remote_only": false },
+      { "term": "Ambev", "remote_only": false },
+      { "term": "Rede D'Or", "remote_only": false },
+      { "term": "Analista de Dados Rio de Janeiro", "remote_only": false },
+      { "term": "Inteligência Artificial Rio de Janeiro", "remote_only": false },
+      { "term": "Analista de Processos Rio de Janeiro", "remote_only": false }
     ]
   },
   "google_jobs": {
@@ -251,14 +357,73 @@
       "databricks",
       "airtable",
       "figma",
-      "stripe"
+      "stripe",
+      "nubank",
+      "cloudwalk",
+      "creditas",
+      "loft",
+      "loadsmart",
+      "pipefy",
+      "hotmart",
+      "dlocal",
+      "bitso",
+      "datadog",
+      "cloudflare",
+      "mongodb",
+      "rippling",
+      "remote",
+      "deel"
     ]
   },
   "lever": {
     "enabled": true,
     "boards": [
       "ciandt",
-      "neon"
+      "neon",
+      "olxbrasil",
+      "contabilizei",
+      "zenvia",
+      "blip",
+      "mercadobitcoin",
+      "avenuecode"
+    ]
+  },
+  "bridglabs": {
+    "enabled": true,
+    "max_details": 35,
+    "queries": [
+      "AI Engineer",
+      "Engenheiro de IA",
+      "IA Agêntica",
+      "AI Agents",
+      "LLM RAG",
+      "Prompt Engineer",
+      "Automação Python",
+      "Analytics Engineer",
+      "Analista de Dados",
+      "Business Operations",
+      "RevOps",
+      "Product Operations",
+      "Engenheiro de Processos"
+    ],
+    "categories": [
+      "ia-e-machine-learning",
+      "dados",
+      "projetos-e-operacoes",
+      "revenue-ops"
+    ]
+  },
+  "firecrawl_alexandria": {
+    "enabled": false,
+    "min_interval_hours": 168,
+    "max_queries_per_run": 3,
+    "limit_per_query": 15,
+    "provider": "theirstack",
+    "capability": "jobs/search",
+    "queries": [
+      { "title_or": ["AI Engineer", "AI Automation Engineer", "Agent Engineer"], "remote": true, "country_codes": ["BR"] },
+      { "title_or": ["Analytics Engineer", "GTM Engineer", "RevOps"], "remote": true, "country_codes": ["BR"] },
+      { "title_or": ["Business Operations", "Product Operations", "Data Analyst"], "remote": true, "country_codes": ["BR"] }
     ]
   }
 }

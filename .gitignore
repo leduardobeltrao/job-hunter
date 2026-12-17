@@ -11,8 +11,12 @@ output/
 config/portfolio_agentes.txt
 config/profile.json
 config/resume_master.json
+config/candidate_profile.json
+config/contacts.json
 
-# Logs e sistema
+# Logs, atalhos e sistema
 *.log
+*.lnk
 .DS_Store
 Thumbs.db
+=

@@ -12,6 +12,10 @@ from .linkedin import LinkedInCollector
 from .linkedin_posts import LinkedInPostsCollector
 from .apify_linkedin_jobs import ApifyLinkedInJobsCollector
 from .gupy import GupyCollector
+from .inhire import InHireCollector
+from .workday import WorkdayCollector
+from .firecrawl_alexandria import FirecrawlAlexandriaCollector
+from .bridglabs import BridgLabsCollector
 
 __all__ = [
     "AshbyCollector",
@@ -28,4 +32,8 @@ __all__ = [
     "LinkedInPostsCollector",
     "ApifyLinkedInJobsCollector",
     "GupyCollector",
+    "InHireCollector",
+    "WorkdayCollector",
+    "FirecrawlAlexandriaCollector",
+    "BridgLabsCollector",
 ]

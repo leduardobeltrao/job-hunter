@@ -249,13 +249,15 @@ def detect_language(title: str, description: str, country: str = "") -> str:
     return "en" if (country or "").lower() == "internacional" else "pt"
 
 
-def detect_track(title: str, description: str) -> str:
+def detect_track(title: str, description: str, company: str = "") -> str:
     title_low = (title or "").lower()
-    text = f"{title_low} {title_low} {(description or '')[:2000].lower()}"
+    company_low = (company or "").lower()
+    text = f"{title_low} {title_low} {company_low} {(description or '')[:2000].lower()}"
     scores = {
         "ai_agents": 0,
         "data_analytics_pm": 0,
         "chemical_process_env": 0,
+        "oil_and_gas": 0,
     }
     ai_kws = (
         "ai agent", "agentes de ia", "llm", "llms", "genai", "gen ai", "generative ai",
@@ -276,7 +278,28 @@ def detect_track(title: str, description: str) -> str:
         "green belt", "iso 14001", "iso 9001", "planta industrial", "manufatura",
         "meio ambiente", "sgi", "melhoria contínua", "melhoria continua",
     )
+    og_companies = (
+        "prio", "petrorio", "equinor", "shell", "totalenergies", "petrobras", "modec",
+        "sbm offshore", "slb", "schlumberger", "baker hughes", "halliburton", "technipfmc",
+        "subsea7", "subsea 7", "brava energia", "petroreconcavo", "vibra", "raízen", "raizen",
+        "chevron", "exxonmobil", "exxon", "karoon", "galp", "bw energy", "bw offshore",
+        "yinson", "saipem", "aker solutions", "weatherford", "championx", "trident energy",
+        "ipiranga", "ultrapar",
+    )
+    og_kws = (
+        "oil & gas", "oil and gas", "óleo e gás", "oleo e gas", "petróleo", "petroleo",
+        "offshore", "upstream", "downstream", "midstream", "fpso", "subsea", "refinaria",
+        "sgso", "anp", "nr-37", "água produzida", "agua produzida", "bacia de campos",
+        "bacia de santos", "pi system", "osisoft", "aveva", "spotfire", "hysys",
+        "asset economics", "portfolio economics", "descarbonização", "descarbonizacao",
+    )
 
+    for c in og_companies:
+        if _has_kw(company_low, c):
+            scores["oil_and_gas"] += 8
+    for k in og_kws:
+        if _has_kw(text, k):
+            scores["oil_and_gas"] += 4 if _has_kw(title_low, k) else 2
     for k in ai_kws:
         if _has_kw(text, k):
             scores["ai_agents"] += 3 if _has_kw(title_low, k) else 1
@@ -347,6 +370,92 @@ def _maybe_polish_with_llm(
         return base_summary, base_dm
 
 
+def _maybe_optimize_with_llm_from_ats(
+    job: dict[str, Any],
+    summary: str,
+    experiences: list[dict[str, Any]],
+    ats_report: dict[str, Any],
+    master: dict[str, Any],
+    lang: str,
+    portfolio_text: str,
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Loop ATS + LLM grounded em evidências: refina summary e bullets da exp. principal sem inventar fatos."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not gemini_key and not openai_key:
+        return None
+
+    missing = ats_report.get("missing_keywords") or []
+    metrics_low = (ats_report.get("metrics_pct") or 100.0) < 60.0
+    if not missing and not metrics_low:
+        return None
+
+    # Filtra apenas missing_keywords que tenham alguma evidência real no master/portfólio
+    evidence_corpus = (json.dumps(master, ensure_ascii=False) + "\n" + portfolio_text).lower()
+    grounded_missing = [kw for kw in missing if kw.lower() in evidence_corpus]
+    if not grounded_missing and not metrics_low:
+        return None
+
+    top_exp = experiences[0] if experiences else None
+    top_bullets = list(top_exp.get("bullets") or []) if top_exp else []
+    lang_label = "English" if lang == "en" else "Portuguese (Brazil)"
+
+    prompt = (
+        f"You are an ATS resume optimization specialist writing strictly in {lang_label}.\n"
+        "Your job is to improve the candidate's ATS score for this specific job WITHOUT inventing any fake experience, tool, or metric.\n"
+        f"Job: {job.get('title')} at {job.get('company')}\n"
+        f"Current ATS Score: {ats_report.get('ats_score')}/100 | Coverage: {ats_report.get('jd_coverage_pct')}%\n"
+        f"Missing JD keywords that ARE supported by candidate's real background: {', '.join(grounded_missing[:8]) or 'none'}\n"
+        f"Current metrics density: {ats_report.get('metrics_pct')}% (target >= 60%)\n\n"
+        f"Current summary:\n{summary}\n\n"
+        f"Current top experience bullets ({top_exp.get('role') if top_exp else ''} at {top_exp.get('company') if top_exp else ''}):\n"
+        f"{json.dumps(top_bullets, ensure_ascii=False)}\n\n"
+        "RULES:\n"
+        "1. Only weave in keywords from the grounded missing list above where truthfully applicable.\n"
+        "2. Keep summary concise (max 3 lines) and keep exact same number of bullets, concise enough to stay within 1 A4 page.\n"
+        "3. Preserve all real numbers/metrics (13 AI agents, 1,571 commits, +15% reverse osmosis, 27 projects, etc.).\n"
+        "4. Return STRICT JSON: {\"summary\": \"...\", \"top_bullets\": [\"...\", ...]}"
+    )
+
+    try:
+        if gemini_key:
+            model = os.getenv("LLM_MODEL", "").strip() or "gemini-2.5-flash"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
+            resp = requests.post(
+                url,
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+            text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        else:
+            model = os.getenv("LLM_MODEL", "").strip() or "gpt-4o-mini"
+            resp = requests.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"},
+                json={"model": model, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            text = resp.json()["choices"][0]["message"]["content"]
+
+        cleaned = re.sub(r"^```json\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE)
+        data = json.loads(cleaned)
+        new_summary = (data.get("summary") or summary).strip()
+        new_exps = [dict(e, bullets=list(e["bullets"])) for e in experiences]
+        cand_bullets = data.get("top_bullets")
+        if new_exps and isinstance(cand_bullets, list) and len(cand_bullets) == len(top_bullets):
+            cleaned_bullets = [str(b).strip() for b in cand_bullets if str(b).strip()]
+            if len(cleaned_bullets) == len(top_bullets):
+                new_exps[0]["bullets"] = cleaned_bullets
+        return new_summary, new_exps
+    except Exception:
+        return None
+
+
 def _clean_title_for_dm(title: str) -> str:
     t = (title or "vaga").strip()
     t = re.sub(r"\s*\([^)]*(?:vaga|pcd|defici[eê]ncia|afirmativa|ref#)[^)]*\)", "", t, flags=re.IGNORECASE)
@@ -371,6 +480,12 @@ def _build_default_dm(job: dict[str, Any], track: str, lang: str) -> str:
                 "I'm a Chemical Engineer (UFRRJ) with Lean Six Sigma Green Belt, process/utilities experience at P&G (+15% reverse osmosis efficiency), "
                 "environmental licensing at INEA, and strong Python/Power BI skills. Would love to connect!"
             )
+        if track == "oil_and_gas":
+            return (
+                f"Hi! I just applied for the {title} role at {company}. "
+                "I'm a Chemical Engineer (UFRRJ) with a Post-Grad in Data Science (PUC Minas), industrial process & utilities experience at P&G (+15% RO efficiency), "
+                "environmental licensing at INEA, and hands-on production delivery in Python, SQL, Power BI, financial modeling, and AI automation. Would love to connect!"
+            )
         return (
             f"Hi! I just applied for the {title} role at {company}. "
             "I combine a Chemical Engineering + Data Science background with hands-on experience leading analytics, financial modeling (27 projects), "
@@ -390,6 +505,12 @@ def _build_default_dm(job: dict[str, Any], track: str, lang: str) -> str:
                 "Sou Engenheiro Químico (UFRRJ), Green Belt Lean Six Sigma e Auditor SGI, com experiência em processos/utilidades na P&G "
                 "(+15% de eficiência em osmose reversa) e licenciamento industrial no INEA, além de forte base em Power BI e Python. "
                 "Fico à disposição para conversarmos!"
+            )
+        if track == "oil_and_gas":
+            return (
+                f"Olá! Acabei de me candidatar para a vaga de {title} na {company}. "
+                "Sou Engenheiro Químico (UFRRJ) com pós em Ciência de Dados (PUC Minas), experiência industrial na P&G (+15% em osmose reversa) e licenciamento no INEA, "
+                "aliada à entrega em produção de Dados, Power BI, Python, SQL, modelagem financeira e automação com IA. Adoraria me conectar e trocar uma ideia!"
             )
         return (
             f"Olá! Acabei de me candidatar para a vaga de {title} na {company}. "
@@ -419,6 +540,7 @@ def generate_tailored_kit(
     job: dict[str, Any],
     force_lang: str | None = None,
     force_track: str | None = None,
+    run_ats_loop: bool = True,
 ) -> dict[str, Any]:
     master = json.loads((BASE_DIR / "config" / "resume_master.json").read_text(encoding="utf-8"))
     portfolio_file = BASE_DIR / "config" / "portfolio_agentes.txt"
@@ -430,7 +552,7 @@ def generate_tailored_kit(
     job_text_low = f"{title} {description}".lower()
 
     lang = force_lang if force_lang in ("pt", "en") else detect_language(title, description, country)
-    track = force_track if force_track in ("ai_agents", "data_analytics_pm", "chemical_process_env") else detect_track(title, description)
+    track = force_track if force_track in ("ai_agents", "data_analytics_pm", "chemical_process_env", "oil_and_gas") else detect_track(title, description, job.get("company") or "")
 
     # 1. Resumo base + DM base (+ polimento LLM se houver chave no .env)
     base_summary = master["summaries"][track][lang]
@@ -480,23 +602,31 @@ def generate_tailored_kit(
     rendered_skill_groups = []
     matched_ats_keywords: list[str] = []
     winning_boosted_keywords: list[str] = []
+    seen_skill_items: set[str] = set()
     for sg in ordered_groups:
         items_lang = _get_group_items(sg)
         items_sorted = sorted(
             items_lang,
             key=lambda it: (0 if _item_matches_job(it) else 1, 0 if _item_won_before(it) else 1),
         )
+        deduped_items: list[str] = []
         for it in items_sorted:
+            norm_it = it.strip().lower()
+            if not norm_it or norm_it in seen_skill_items:
+                continue
+            seen_skill_items.add(norm_it)
+            deduped_items.append(it)
             if _item_matches_job(it) and it not in matched_ats_keywords:
                 matched_ats_keywords.append(it)
             if _item_won_before(it) and it not in winning_boosted_keywords:
                 winning_boosted_keywords.append(it)
-        rendered_skill_groups.append(
-            {
-                "label": sg[f"label_{lang}"],
-                "items": items_sorted,
-            }
-        )
+        if deduped_items:
+            rendered_skill_groups.append(
+                {
+                    "label": sg[f"label_{lang}"],
+                    "items": deduped_items,
+                }
+            )
 
     # 3. Experiências em ordem cronológica reversa (padrão ATS), filtrando/destacando bullets da trilha
     rendered_experiences = []
@@ -509,7 +639,7 @@ def generate_tailored_kit(
         )
         # Compactação inteligente por trilha para garantir 1 página A4 cravada
         max_bullets = 3
-        if track == "chemical_process_env" and exp["id"].startswith("seazone"):
+        if track in ("chemical_process_env", "oil_and_gas") and exp["id"].startswith("seazone"):
             max_bullets = 2
         elif track in ("ai_agents", "data_analytics_pm") and exp["id"] in ("pg_intern", "inea"):
             max_bullets = 1
@@ -542,8 +672,8 @@ def generate_tailored_kit(
     labels = (
         {
             "summary": "Professional Summary",
-            "skills": "Core Competencies",
-            "experience": "Professional Experience",
+            "skills": "Skills",
+            "experience": "Work Experience",
             "projects": "Selected Projects",
             "education": "Education",
             "certifications": "Certifications & Languages",
@@ -582,18 +712,55 @@ def generate_tailored_kit(
 
     target_role = _clean_target_role(title)
 
-    html = Template(RESUME_HTML_TEMPLATE).render(
-        lang=lang,
-        contact=contact,
-        target_role=target_role,
-        labels=labels,
-        summary=summary,
-        skill_groups=rendered_skill_groups,
-        experiences=rendered_experiences,
-        projects=rendered_projects,
-        education=education,
-        certifications=certifications,
+    # Evita parecer "overqualified" quando a vaga é de Analista/Júnior/Pleno hands-on (não gestão)
+    t_low_role = (title or "").lower()
+    is_analyst_ic = (
+        any(k in t_low_role for k in ("analista", "analyst", "júnior", "junior", "jr", "pleno", "mid-level"))
+        and not any(k in t_low_role for k in ("gerente", "manager", "coordenador", "coordinator", "head", "lead", "director"))
     )
+    if is_analyst_ic:
+        if lang == "pt":
+            summary = re.sub(
+                r"construí e hoje coordeno um ecossistema de",
+                "desenvolvo e mantenho em produção um ecossistema de",
+                summary,
+                flags=re.IGNORECASE,
+            )
+            summary = re.sub(
+                r"Experiência como Project Manager em Analytics, IA & Automação e Coordenador na Seazone, liderando projetos multidisciplinares",
+                "Experiência prática em Analytics, IA & Automação na Seazone, atuando de ponta a ponta na entrega",
+                summary,
+                flags=re.IGNORECASE,
+            )
+        else:
+            summary = re.sub(
+                r"Built and currently lead a production fleet of",
+                "Hands-on experience building and maintaining a production fleet of",
+                summary,
+                flags=re.IGNORECASE,
+            )
+            summary = re.sub(
+                r"Data, Analytics & AI Project Manager with",
+                "Hands-on Data, Analytics & AI Analyst with",
+                summary,
+                flags=re.IGNORECASE,
+            )
+
+    def _render_html(cur_summary: str, cur_exps: list[dict[str, Any]], cur_projs: list[dict[str, Any]]) -> str:
+        return Template(RESUME_HTML_TEMPLATE).render(
+            lang=lang,
+            contact=contact,
+            target_role=target_role,
+            labels=labels,
+            summary=cur_summary,
+            skill_groups=rendered_skill_groups,
+            experiences=cur_exps,
+            projects=cur_projs,
+            education=education,
+            certifications=certifications,
+        )
+
+    html = _render_html(summary, rendered_experiences, rendered_projects)
 
     date_prefix = datetime.now().strftime("%Y-%m-%d")
     company_slug = _slugify(job.get("company") or "Empresa", 24)
@@ -609,9 +776,84 @@ def generate_tailored_kit(
     )
     pdf_path = out_dir / pdf_name
     kit_path = out_dir / "kit_candidatura.txt"
+    ats_path = out_dir / "ats_report.json"
 
     html_path.write_text(html, encoding="utf-8")
     pdf_ok = render_html_to_pdf(html_path, pdf_path)
+
+    # 5. Avaliação ATS determinística (sempre executa) + Loop LLM opcional (com gate anti-regressão)
+    ats_report: dict[str, Any] | None = None
+    ats_initial_score: float | None = None
+    ats_optimized = False
+    try:
+        from .ats_optimizer import score_resume_for_job
+
+        ats_report = score_resume_for_job(html, pdf_path if pdf_ok else None, job, track, lang)
+        ats_initial_score = ats_report["ats_score"]
+
+        if run_ats_loop and not ats_report["passed"]:
+            cand_summary = summary
+            cand_exps = [dict(e, bullets=list(e["bullets"])) for e in rendered_experiences]
+            cand_projs = list(rendered_projects)
+            changed = False
+
+            # 5a. Compactação determinística se estourou 1 página A4
+            if ats_report["pages"] > 1 and len(cand_projs) > 2:
+                cand_projs = cand_projs[:2]
+                changed = True
+
+            # 5b. Refinamento LLM grounded em evidências reais para cobrir keywords faltantes da JD
+            llm_opt = _maybe_optimize_with_llm_from_ats(
+                job, cand_summary, cand_exps, ats_report, master, lang, portfolio_text
+            )
+            if llm_opt:
+                cand_summary, cand_exps = llm_opt
+                changed = True
+
+            if changed:
+                cand_html = _render_html(cand_summary, cand_exps, cand_projs)
+                cand_html_path = out_dir / "_curriculo_opt.html"
+                cand_pdf_path = out_dir / "_curriculo_opt.pdf"
+                cand_html_path.write_text(cand_html, encoding="utf-8")
+                cand_pdf_ok = render_html_to_pdf(cand_html_path, cand_pdf_path)
+                cand_ats = score_resume_for_job(
+                    cand_html, cand_pdf_path if cand_pdf_ok else None, job, track, lang
+                )
+
+                # Gate anti-regressão: só aceita se não aumentou páginas e melhorou (ou empatou reduzindo páginas)
+                pages_ok = (cand_ats["pages"] <= 1) or (cand_ats["pages"] < ats_report["pages"])
+                score_improved = cand_ats["ats_score"] > ats_report["ats_score"]
+                pages_fixed = cand_ats["pages"] < ats_report["pages"] and cand_ats["ats_score"] >= ats_report["ats_score"] - 2.0
+                if pages_ok and (score_improved or pages_fixed):
+                    html = cand_html
+                    html_path.write_text(html, encoding="utf-8")
+                    if cand_pdf_ok and cand_pdf_path.exists():
+                        cand_pdf_path.replace(pdf_path)
+                        pdf_ok = True
+                    ats_report = cand_ats
+                    ats_optimized = True
+
+                for tmp_f in (cand_html_path, cand_pdf_path):
+                    if tmp_f.exists():
+                        try:
+                            tmp_f.unlink()
+                        except Exception:
+                            pass
+
+        ats_report["initial_ats_score"] = ats_initial_score
+        ats_report["optimized"] = ats_optimized
+        ats_path.write_text(json.dumps(ats_report, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        ats_report = None
+
+    ats_block = ""
+    if ats_report:
+        ats_block = (
+            f"SCORE ATS (VAGA): {ats_report['ats_score']}/100"
+            + (f" (inicial: {ats_initial_score} -> otimizado)" if ats_optimized else "")
+            + f" | PÁGINAS: {ats_report['pages']} | COBERTURA JD: {ats_report['jd_coverage_pct']}%\n"
+            + f"KEYWORDS FALTANTES NA JD: {', '.join(ats_report['missing_keywords'][:8]) or 'Nenhuma'}\n"
+        )
 
     kit_content = (
         f"VAGA: {title} — {job.get('company')}\n"
@@ -619,6 +861,7 @@ def generate_tailored_kit(
         f"LINK: {job.get('url')}\n"
         f"TRILHA DETECTADA: {track} | IDIOMA: {lang.upper()}\n"
         f"CURRÍCULO PDF: {pdf_path if pdf_ok else html_path}\n"
+        f"{ats_block}"
         f"PALAVRAS-CHAVE ATS EM COMUM: {', '.join(matched_ats_keywords) or 'Ver descrição'}\n"
         "\n========================================\n"
         "MENSAGEM DE ABORDAGEM (LINKEDIN / RECRUTADOR)\n"
@@ -634,6 +877,11 @@ def generate_tailored_kit(
         "pdf_generated": pdf_ok,
         "html_path": str(html_path),
         "kit_path": str(kit_path),
+        "ats_path": str(ats_path) if ats_report else None,
+        "ats_score": ats_report["ats_score"] if ats_report else None,
+        "ats_initial_score": ats_initial_score,
+        "ats_optimized": ats_optimized,
+        "ats_report": ats_report,
         "linkedin_dm": linkedin_dm,
         "matched_keywords": matched_ats_keywords,
     }

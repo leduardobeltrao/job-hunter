@@ -489,7 +489,7 @@ def open_report_in_browser(report_path: Path) -> None:
     for chrome in chrome_candidates:
         if chrome.exists():
             try:
-                subprocess.Popen([str(chrome), str(report_path)])
+                subprocess.Popen([str(chrome), "--profile-directory=Default", str(report_path)])
                 return
             except Exception:
                 break
