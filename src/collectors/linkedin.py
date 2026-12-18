@@ -209,6 +209,20 @@ def _refine_work_mode_from_description(job: Job, desc_text: str) -> None:
             job.location = f"{inner} ({'Híbrido' if is_hybrid else 'Presencial'})".strip()
 
 
+def _compute_tpr_param(max_age_days: int = 0, max_age_hours: float | int | None = None) -> str | None:
+    """Calcula o parâmetro f_TPR do LinkedIn em segundos (prioriza max_age_hours quando informado)."""
+    if max_age_hours is not None:
+        try:
+            hours = float(max_age_hours)
+        except (TypeError, ValueError):
+            hours = 0.0
+        if hours > 0:
+            return f"r{max(60, int(round(hours * 3600)))}"
+    if max_age_days > 0:
+        return f"r{int(max_age_days) * 86400}"
+    return None
+
+
 class LinkedInCollector(BaseCollector):
     name = "linkedin"
 
@@ -220,6 +234,7 @@ class LinkedInCollector(BaseCollector):
         max_age_days: int,
         remote_only: bool,
         start: int = 0,
+        max_age_hours: float | int | None = None,
     ) -> tuple[list[Job], bool]:
         """Busca uma página da busca pública de vagas do LinkedIn. Retorna (vagas, rate_limited)."""
         params: dict[str, Any] = {
@@ -228,8 +243,9 @@ class LinkedInCollector(BaseCollector):
             "sortBy": "DD",  # Mais recentes primeiro
             "start": start,
         }
-        if max_age_days > 0:
-            params["f_TPR"] = f"r{int(max_age_days) * 86400}"
+        tpr = _compute_tpr_param(max_age_days=max_age_days, max_age_hours=max_age_hours)
+        if tpr:
+            params["f_TPR"] = tpr
         if remote_only:
             params["f_WT"] = "2"
 
@@ -420,6 +436,7 @@ class LinkedInCollector(BaseCollector):
         queries = queries[shift:] + queries[:shift]
 
         max_age_days = int(config.get("max_age_days", 7))
+        default_max_age_hours = config.get("max_age_hours")
         pages_per_query = int(config.get("pages_per_query", 1))
         fetch_descriptions = bool(config.get("fetch_descriptions", True))
         defer_enrich = bool(config.get("_defer_enrich", False))
@@ -438,6 +455,7 @@ class LinkedInCollector(BaseCollector):
             keywords = (q_cfg.get("keywords") or "").strip()
             location = (q_cfg.get("location") or "Brazil").strip()
             remote_only = bool(q_cfg.get("remote_only", False))
+            query_max_age_hours = q_cfg.get("max_age_hours", default_max_age_hours)
             if not keywords:
                 continue
 
@@ -450,6 +468,7 @@ class LinkedInCollector(BaseCollector):
                         max_age_days=max_age_days,
                         remote_only=remote_only,
                         start=page * 10,
+                        max_age_hours=query_max_age_hours,
                     )
                 except Exception:
                     break
@@ -465,6 +484,7 @@ class LinkedInCollector(BaseCollector):
                             max_age_days=max_age_days,
                             remote_only=remote_only,
                             start=page * 10,
+                            max_age_hours=query_max_age_hours,
                         )
                     except Exception:
                         was_429_retry = True

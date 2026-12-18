@@ -17,11 +17,20 @@ APIFY_JOBS_URL = (
 )
 
 
-def _build_linkedin_search_url(keywords: str, location: str, remote_only: bool, max_age_days: int = 7) -> str:
-    tpr = f"r{max(1, max_age_days) * 86400}"
+def _build_linkedin_search_url(
+    keywords: str,
+    location: str,
+    remote_only: bool,
+    max_age_days: int = 7,
+    max_age_hours: float | int | None = None,
+) -> str:
+    if max_age_hours is not None and float(max_age_hours) > 0:
+        tpr = f"r{max(60, int(round(float(max_age_hours) * 3600)))}"
+    else:
+        tpr = f"r{max(1, max_age_days) * 86400}"
     url = (
         f"https://www.linkedin.com/jobs/search/?keywords={quote_plus(keywords)}"
-        f"&location={quote_plus(location)}&f_TPR={tpr}"
+        f"&location={quote_plus(location)}&f_TPR={tpr}&sortBy=DD"
     )
     if remote_only:
         url += "&f_WT=2"
@@ -47,6 +56,7 @@ class ApifyLinkedInJobsCollector(BaseCollector):
             return []
 
         max_age_days = int(config.get("max_age_days", 7))
+        default_max_age_hours = config.get("max_age_hours")
         jobs_per_url = int(config.get("jobs_per_url", 10))
         max_total = int(config.get("max_total_jobs", 80))
 
@@ -56,6 +66,7 @@ class ApifyLinkedInJobsCollector(BaseCollector):
                 location=(q.get("location") or "Brazil").strip(),
                 remote_only=bool(q.get("remote_only", False)),
                 max_age_days=max_age_days,
+                max_age_hours=q.get("max_age_hours", default_max_age_hours),
             )
             for q in queries
             if (q.get("keywords") or "").strip()

@@ -17,6 +17,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "data" / "jobs.db"
 FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape"
 FIRECRAWL_SEARCH_URL = "https://api.firecrawl.dev/v2/search"
+MONID_DISCOVER_URL = "https://api.monid.ai/v1/discover"
+MONID_RUN_URL = "https://api.monid.ai/v1/run"
 
 ATS_OR_BOARD_DOMAINS = (
     "linkedin.com",
@@ -225,21 +227,30 @@ def normalize_contact(raw: dict[str, Any], default_company: str = "", provider: 
     name = (
         raw.get("name")
         or raw.get("full_name")
+        or raw.get("fullName")
         or " ".join(x for x in [raw.get("first_name"), raw.get("last_name")] if x).strip()
         or "Contato sem nome"
     )
-    title = str(raw.get("title") or raw.get("headline") or raw.get("job_title") or "").strip()
+    title = str(raw.get("title") or raw.get("headline") or raw.get("job_title") or raw.get("role") or "").strip()
     org = raw.get("organization") if isinstance(raw.get("organization"), dict) else {}
     company = str(
         raw.get("organization_name")
         or org.get("name")
         or raw.get("company")
+        or raw.get("current_company")
         or default_company
     ).strip()
     email = str(raw.get("email") or raw.get("work_email") or "").strip()
     if email.lower() in ("email_not_unlocked@domain.com", "none", "null"):
         email = ""
-    linkedin_url = str(raw.get("linkedin_url") or raw.get("linkedin") or "").strip()
+    linkedin_url = str(
+        raw.get("linkedin_url")
+        or raw.get("linkedin")
+        or raw.get("profile_url")
+        or raw.get("profileUrl")
+        or (raw.get("url") if "linkedin.com" in str(raw.get("url") or "").lower() else "")
+        or ""
+    ).strip()
     location_parts = [
         str(raw.get("city") or "").strip(),
         str(raw.get("state") or "").strip(),
@@ -363,6 +374,75 @@ def _call_alexandria_apollo(
     return contacts, None
 
 
+def _call_monid_linkedin(
+    api_key: str,
+    company: str,
+    titles: list[str],
+    limit: int = 8,
+    timeout: int = 30,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Busca Hiring Managers/Recrutadores via Monid Free LinkedIn API (discover -> run)."""
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    disc_resp = requests.post(
+        MONID_DISCOVER_URL,
+        headers=headers,
+        json={"query": "linkedin people search by company and title"},
+        timeout=timeout,
+    )
+    if disc_resp.status_code >= 400:
+        return [], f"Monid discover retornou HTTP {disc_resp.status_code}: {disc_resp.text[:250]}"
+
+    disc_payload = disc_resp.json()
+    endpoints = (
+        disc_payload.get("endpoints")
+        or disc_payload.get("results")
+        or disc_payload.get("data")
+        or (disc_payload if isinstance(disc_payload, list) else [])
+    )
+    if isinstance(endpoints, dict):
+        endpoints = endpoints.get("endpoints") or endpoints.get("results") or []
+    candidates = [e for e in (endpoints or []) if isinstance(e, dict) and e.get("provider") and e.get("endpoint")]
+    if not candidates:
+        return [], "Monid não retornou nenhum endpoint compatível para busca de pessoas no LinkedIn."
+
+    def _endpoint_rank(ep: dict[str, Any]) -> tuple[int, int]:
+        price = ep.get("price")
+        is_free = 0 if (price in (0, 0.0, "0", "$0", "$0.00", "free", None)) else 1
+        text = f"{ep.get('provider', '')} {ep.get('endpoint', '')} {ep.get('description', '')}".lower()
+        is_people = 0 if ("linkedin" in text and any(k in text for k in ("people", "person", "profile", "search"))) else 1
+        return (is_free, is_people)
+
+    candidates.sort(key=_endpoint_rank)
+    chosen = candidates[0]
+
+    title_query = " OR ".join(titles[:4]) if titles else "Recruiter OR Manager"
+    run_resp = requests.post(
+        MONID_RUN_URL,
+        headers=headers,
+        json={
+            "provider": chosen["provider"],
+            "endpoint": chosen["endpoint"],
+            "input": {
+                "company": company,
+                "title": titles[0] if titles else "Recruiter",
+                "keywords": f"{company} ({title_query})",
+                "limit": min(max(limit, 1), 15),
+            },
+        },
+        timeout=timeout,
+    )
+    if run_resp.status_code >= 400:
+        return [], f"Monid run retornou HTTP {run_resp.status_code}: {run_resp.text[:250]}"
+
+    run_payload = run_resp.json()
+    people = _extract_people_list(run_payload)
+    contacts = [normalize_contact(p, default_company=company, provider="monid_linkedin") for p in people[:limit]]
+    return contacts, None
+
+
 def find_hiring_managers(
     job: dict[str, Any],
     *,
@@ -371,7 +451,7 @@ def find_hiring_managers(
     db_path: Path = DB_PATH,
     candidate_name: str = "Luiz Eduardo Beltrão",
 ) -> dict[str, Any]:
-    """Busca Hiring Managers / Tech Recruiters da empresa da vaga via Firecrawl Alexandria (com cache SQLite)."""
+    """Busca Hiring Managers / Tech Recruiters da empresa da vaga via Monid ($0) ou Firecrawl Alexandria (com cache SQLite)."""
     company = clean_company_name(str(job.get("company") or ""))
     job_title = str(job.get("title") or "")
     job_desc = str(job.get("description") or "")
@@ -383,15 +463,18 @@ def find_hiring_managers(
         "https://www.linkedin.com/search/results/people/?keywords="
         + requests.utils.quote(f'(Recruiter OR "Talent Acquisition" OR Head OR Manager) {company}')
     )
+    monid_key = os.getenv("MONID_API_KEY", "").strip()
+    firecrawl_key = os.getenv("FIRECRAWL_API_KEY", "").strip()
+    is_configured = bool(monid_key or firecrawl_key)
 
     if not company:
         return {
             "ok": False,
-            "configured": bool(os.getenv("FIRECRAWL_API_KEY", "").strip()),
+            "configured": is_configured,
             "cached": False,
             "company": "",
             "domain": "",
-            "provider": "apollo",
+            "provider": "monid_linkedin" if monid_key else "apollo",
             "contacts": [],
             "linkedin_search_url": linkedin_search_url,
             "error": "Nome da empresa não identificado nesta vaga.",
@@ -407,7 +490,7 @@ def find_hiring_managers(
             ]
             return {
                 "ok": True,
-                "configured": bool(os.getenv("FIRECRAWL_API_KEY", "").strip()),
+                "configured": is_configured,
                 "cached": True,
                 "fetched_at": cached["fetched_at"],
                 "company": company,
@@ -420,8 +503,7 @@ def find_hiring_managers(
                 "error": None,
             }
 
-    api_key = os.getenv("FIRECRAWL_API_KEY", "").strip()
-    if not api_key:
+    if not is_configured:
         return {
             "ok": False,
             "configured": False,
@@ -434,20 +516,43 @@ def find_hiring_managers(
             "contacts": [],
             "linkedin_search_url": linkedin_search_url,
             "error": (
-                "FIRECRAWL_API_KEY não configurada no .env. "
-                "Crie uma conta gratuita em firecrawl.dev (1.000 créditos/mês) e adicione FIRECRAWL_API_KEY=fc-... no .env."
+                "Nenhuma chave configurada para busca de Hiring Managers no .env. "
+                "Configure MONID_API_KEY (LinkedIn API grátis $0 em app.monid.ai) "
+                "ou FIRECRAWL_API_KEY (1.000 créditos/mês em firecrawl.dev)."
             ),
         }
 
-    try:
-        contacts, err = _call_alexandria_apollo(
-            api_key=api_key,
-            company=company,
-            domain=domain,
-            titles=titles,
-            limit=limit,
-        )
-    except requests.RequestException as exc:
+    contacts: list[dict[str, Any]] = []
+    provider_used = "apollo"
+    last_err: str | None = None
+
+    if monid_key:
+        provider_used = "monid_linkedin"
+        try:
+            contacts, last_err = _call_monid_linkedin(
+                api_key=monid_key,
+                company=company,
+                titles=titles,
+                limit=limit,
+            )
+        except requests.RequestException as exc:
+            last_err = f"Falha de rede ao consultar Monid LinkedIn API: {exc}"
+
+    if not contacts and firecrawl_key:
+        provider_used = "apollo"
+        try:
+            contacts, fc_err = _call_alexandria_apollo(
+                api_key=firecrawl_key,
+                company=company,
+                domain=domain,
+                titles=titles,
+                limit=limit,
+            )
+            last_err = fc_err
+        except requests.RequestException as exc:
+            last_err = f"Falha de rede ao consultar Firecrawl Alexandria: {exc}"
+
+    if last_err and not contacts:
         return {
             "ok": False,
             "configured": True,
@@ -455,29 +560,14 @@ def find_hiring_managers(
             "company": company,
             "domain": domain,
             "track": track,
-            "provider": "apollo",
+            "provider": provider_used,
             "target_titles": titles,
             "contacts": [],
             "linkedin_search_url": linkedin_search_url,
-            "error": f"Falha de rede ao consultar Firecrawl Alexandria: {exc}",
+            "error": last_err,
         }
 
-    if err:
-        return {
-            "ok": False,
-            "configured": True,
-            "cached": False,
-            "company": company,
-            "domain": domain,
-            "track": track,
-            "provider": "apollo",
-            "target_titles": titles,
-            "contacts": [],
-            "linkedin_search_url": linkedin_search_url,
-            "error": err,
-        }
-
-    fetched_at = _write_cache(cache_key, company, track, "apollo", contacts, db_path=db_path)
+    fetched_at = _write_cache(cache_key, company, track, provider_used, contacts, db_path=db_path)
     enriched = [
         {**c, "outreach": build_personalized_outreach(c, job, candidate_name=candidate_name)}
         for c in contacts
@@ -490,7 +580,7 @@ def find_hiring_managers(
         "company": company,
         "domain": domain,
         "track": track,
-        "provider": "apollo",
+        "provider": provider_used,
         "target_titles": titles,
         "contacts": enriched,
         "linkedin_search_url": linkedin_search_url,

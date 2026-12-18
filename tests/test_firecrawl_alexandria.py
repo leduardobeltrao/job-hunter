@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from src.collectors.apify_linkedin_jobs import _build_linkedin_search_url
 from src.collectors.firecrawl_alexandria import FirecrawlAlexandriaCollector
+from src.collectors.linkedin import _compute_tpr_param
 from src.hiring_manager_finder import (
     build_personalized_outreach,
     extract_company_domain,
@@ -24,7 +26,7 @@ class TestFirecrawlAlexandriaIntegration(unittest.TestCase):
     def test_find_hiring_managers_without_api_key_returns_helpful_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "test.db"
-            with patch.dict(os.environ, {"FIRECRAWL_API_KEY": ""}, clear=False):
+            with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "", "MONID_API_KEY": ""}, clear=False):
                 res = find_hiring_managers(
                     {"title": "AI Engineer", "company": "Acme Corp", "url": "https://acme.com/careers/1"},
                     db_path=db_path,
@@ -66,7 +68,7 @@ class TestFirecrawlAlexandriaIntegration(unittest.TestCase):
                 "url": "https://careers.acme.com/jobs/123",
                 "description": "Build LLM agents in Python and SQL.",
             }
-            with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-test-key"}, clear=False):
+            with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-test-key", "MONID_API_KEY": ""}, clear=False):
                 with patch("src.hiring_manager_finder.requests.post", return_value=fake_resp) as mock_post:
                     first = find_hiring_managers(job, db_path=db_path)
                     second = find_hiring_managers(job, db_path=db_path)
@@ -150,7 +152,7 @@ class TestFirecrawlAlexandriaIntegration(unittest.TestCase):
                 "_state_path": str(state_path),
                 "queries": [{"title_or": ["AI Automation Engineer"], "remote": True, "country_codes": ["BR"]}],
             }
-            with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-test-key"}, clear=False):
+            with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-test-key", "MONID_API_KEY": ""}, clear=False):
                 with patch("src.collectors.firecrawl_alexandria.requests.post", return_value=fake_resp) as mock_post:
                     jobs_first = collector.fetch(cfg)
                     jobs_second = collector.fetch(cfg)
@@ -160,6 +162,69 @@ class TestFirecrawlAlexandriaIntegration(unittest.TestCase):
             self.assertEqual(jobs_first[0].title, "AI Automation Engineer")
             self.assertEqual(jobs_first[0].salary, "USD 60,000–85,000/yr")
             self.assertEqual(jobs_second, [])
+
+    def test_linkedin_tpr_hours_and_days(self) -> None:
+        self.assertEqual(_compute_tpr_param(max_age_days=7), "r604800")
+        self.assertEqual(_compute_tpr_param(max_age_days=7, max_age_hours=6), "r21600")
+        self.assertEqual(_compute_tpr_param(max_age_days=7, max_age_hours=12), "r43200")
+        self.assertEqual(_compute_tpr_param(max_age_days=0, max_age_hours=1), "r3600")
+        url_6h = _build_linkedin_search_url("AI Engineer", "Brazil", True, max_age_days=7, max_age_hours=6)
+        self.assertIn("f_TPR=r21600", url_6h)
+        self.assertIn("f_WT=2", url_6h)
+        self.assertIn("sortBy=DD", url_6h)
+        url_7d = _build_linkedin_search_url("AI Engineer", "Brazil", False, max_age_days=7)
+        self.assertIn("f_TPR=r604800", url_7d)
+        self.assertNotIn("f_WT=2", url_7d)
+
+    def test_find_hiring_managers_prefers_monid_free_api_and_caches(self) -> None:
+        discover_resp = MagicMock()
+        discover_resp.status_code = 200
+        discover_resp.json.return_value = {
+            "endpoints": [
+                {
+                    "provider": "monid-linkedin",
+                    "endpoint": "/people/search",
+                    "description": "Free LinkedIn people search",
+                    "price": 0,
+                }
+            ]
+        }
+        run_resp = MagicMock()
+        run_resp.status_code = 200
+        run_resp.json.return_value = {
+            "results": [
+                {
+                    "fullName": "Lucas Andrade",
+                    "headline": "Engineering Manager",
+                    "current_company": "Nubank",
+                    "profile_url": "https://www.linkedin.com/in/lucas-andrade",
+                    "location": "São Paulo, Brazil",
+                }
+            ]
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "test.db"
+            job = {
+                "title": "AI Engineer",
+                "company": "Nubank",
+                "url": "https://boards.greenhouse.io/nubank/jobs/123",
+                "description": "Python, SQL, AI agents.",
+            }
+            with patch.dict(os.environ, {"MONID_API_KEY": "monid_live_test", "FIRECRAWL_API_KEY": ""}, clear=False):
+                with patch("src.hiring_manager_finder.requests.post", side_effect=[discover_resp, run_resp]) as mock_post:
+                    first = find_hiring_managers(job, db_path=db_path)
+                    second = find_hiring_managers(job, db_path=db_path)
+
+            self.assertEqual(mock_post.call_count, 2)
+            self.assertTrue(first["ok"])
+            self.assertEqual(first["provider"], "monid_linkedin")
+            self.assertFalse(first["cached"])
+            self.assertEqual(first["contacts"][0]["name"], "Lucas Andrade")
+            self.assertEqual(first["contacts"][0]["linkedin_url"], "https://www.linkedin.com/in/lucas-andrade")
+            self.assertTrue(second["ok"])
+            self.assertTrue(second["cached"])
+            self.assertEqual(second["provider"], "monid_linkedin")
 
 
 if __name__ == "__main__":

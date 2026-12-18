@@ -150,7 +150,11 @@ def run_rescore() -> dict[str, int]:
     return stats
 
 
-def run_hunt(open_browser: bool = True, notify: bool = True) -> dict[str, Any]:
+def run_hunt(
+    open_browser: bool = True,
+    notify: bool = True,
+    fresh_hours: float | None = None,
+) -> dict[str, Any]:
     load_dotenv(BASE_DIR / ".env")
     started_at = datetime.now(timezone.utc).isoformat()
 
@@ -191,6 +195,8 @@ def run_hunt(open_browser: bool = True, notify: bool = True) -> dict[str, Any]:
         if not cfg.get("enabled", True):
             continue
         cfg.setdefault("max_age_days", max_age_days)
+        if fresh_hours and fresh_hours > 0 and collector.name in ("linkedin", "apify_linkedin"):
+            cfg["max_age_hours"] = fresh_hours
         if collector.name == "linkedin":
             cfg["_cached_descriptions"] = cached_li_descs
             cfg["_defer_enrich"] = True
@@ -393,12 +399,18 @@ def main() -> None:
     parser.add_argument("--no-open", action="store_true", help="Não abrir o relatório no navegador automaticamente")
     parser.add_argument("--no-notify", action="store_true", help="Não disparar notificação nativa do Windows")
     parser.add_argument("--rescore", action="store_true", help="Apenas re-pontuar vagas status='new' no banco")
+    parser.add_argument(
+        "--fresh-hours",
+        type=float,
+        default=None,
+        help="Sobrescreve o filtro f_TPR do LinkedIn para vagas postadas nas últimas N horas (ex.: 6 ou 12)",
+    )
     args = parser.parse_args()
 
     if args.rescore:
         run_rescore()
     else:
-        run_hunt(open_browser=not args.no_open, notify=not args.no_notify)
+        run_hunt(open_browser=not args.no_open, notify=not args.no_notify, fresh_hours=args.fresh_hours)
 
 
 if __name__ == "__main__":
